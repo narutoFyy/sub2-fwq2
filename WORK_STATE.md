@@ -1,7 +1,7 @@
 # Production deployment and existing GPT-6.2 whitelist backfill
 
-Status: active
-Current task: P4
+Status: complete
+Current task: none
 Execution mode: state-main
 Plan topology: linear
 Child agents: none
@@ -23,9 +23,15 @@ Child agents: none
 | P1 | done | Inventory, migration preflight, Linux artifact and scoped backfill plan | exact runtime identity, checksum-compatible old SQL, safe account cohort |
 | P2 | done | Verified full DB backup and per-node rollback backups | nonempty archive, pg_restore listing/checksums; preserved env/binary |
 | P3 | done | Gray deployment, migrations and GPT-6.2 account backfill | new app healthy; 5 migrations; only intended missing model entries changed |
-| P4 | implementing | Finish all nodes, public/admin checks, cleanup and records | all nodes same artifact; real routes healthy; one runtime rollback per host; project state current |
+| P4 | done | Finish all nodes, public/admin checks, cleanup and records | all nodes same artifact; real routes healthy; one runtime rollback per host; project state current |
 
 ## Execution record
+
+- P4 main_verify -> done: post-cleanup health/version checks passed on all four nodes with unchanged PIDs and stable restart counts (0/0/1/0); exactly one runtime rollback remains per host. Temporary test ports 55462/56462 are closed. Final document links, credential guard and whitespace review passed. Knowledge-base project metadata updated only date, runtime summary and deployment-version row; credential section unchanged, unrelated existing vault changes preserved. Source stays unpushed. Delivery truth: production default-model UI, persisted whitelist backfill, admin/public routes and migrations verified; real model entitlement/generation and fresh password login remain untested.
+- P4 implementing -> main_verify: all four actual running executable hashes and versions match; authenticated accounts/dashboard APIs pass, env files unchanged at mode 600. Main public health/settings/pages/assets pass via curl, existing native-browser admin session works, and both GPT-6.2 defaults are visible/selected. Initial Python public HTTP checks returned 403; no proxy/security changes were made, subsequent curl/browser evidence passed.
+- Final bounded log review: no new database/checksum/panic/permission failures; `.110` tail contains its pre-recovery migration connection error. `.110` NRestarts remains 1; other nodes 0. Database/Redis have not restarted (both started 2026-11-04), bind only to existing private IP, and have no configured Docker healthcheck; real app/database operations pass. `.110` tunnel handshake age was 24 seconds at final check.
+- Retention cleanup passed all four nodes: retained and rehashed only `20261201-before-gpt62-1420223d8` runtime rollback; removed exact superseded `20261127-before-img-2b3804f02`. Removed obsolete runtime binary under `20261103T055707Z-06748c071` on `.189`/`.159`, preserving source archives/records. Full database backup remains restricted and intact. Temporary local PostgreSQL 55462 stopped normally.
+- Persistent production report: `docs/production-gpt62-20261201.md`; earlier merge report remains a historical local-stage snapshot with a link to production evidence. Final record/diff review and project metadata update complete.
 
 - `.110` old shutdown hit existing 90s systemd timeout; new app initially could not connect to PostgreSQL. Live inspection found both WireGuard runtime endpoints had drifted to inner tunnel addresses and last handshake was several days old. Restored database `wg1` peer endpoint to its existing config value `64.83.11.110:51821` (no key/config/firewall changes); ping and DB connectivity recovered, app health/version/routes passed. New app restarted once during recovery; subsequent health stable.
 - Scoped account rollback SQL was executed as a rollback-only preview against all 84 updated rows: compare-before-write guard, restoration and outbox statements passed, final ROLLBACK confirmed; production account mappings remain patched.
