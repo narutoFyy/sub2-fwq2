@@ -24,7 +24,7 @@ FROM user_affiliates ua WHERE user_id = $1 FOR UPDATE`, userID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		return nil, rows.Err()
 	}

@@ -16,7 +16,7 @@ const animated = canAnimate() && parts !== null && parts.value > 0
 const shown = ref(animated && parts ? formatNumeric(parts, 0) : props.value)
 const el = ref<HTMLElement | null>(null)
 
-let stopView: VoidFunction | undefined
+let stopView: (() => void) | undefined
 let running: { stop: () => void } | undefined
 let settled = !animated
 

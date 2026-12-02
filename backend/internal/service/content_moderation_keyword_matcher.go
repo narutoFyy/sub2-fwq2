@@ -2,13 +2,29 @@ package service
 
 import (
 	"strings"
+	"unicode"
+)
+
+const (
+	compactKeywordMinCJKRunes    = 4
+	compactKeywordMinNonCJKRunes = 10
 )
 
 type contentModerationKeywordMatcher struct {
+	exact    *acKeywordAutomaton
+	compact  *acKeywordAutomaton
+	keywords []string
+}
+
+type acKeywordPattern struct {
+	pattern      string
+	keywordIndex int32
+}
+
+type acKeywordAutomaton struct {
 	nodes           []contentModerationKeywordNode
 	edges           []contentModerationKeywordEdge
 	rootTransitions [256]int32
-	keywords        []string
 }
 
 type contentModerationKeywordNode struct {
@@ -29,21 +45,123 @@ type contentModerationKeywordBuildEdge struct {
 	label       byte
 }
 
+// normalizeModerationKeywordText strips invisible format runes, folds fullwidth
+// ASCII and ideographic space, collapses whitespace, and lowercases ASCII/Unicode.
+func normalizeModerationKeywordText(text string) string {
+	if text == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	lastSpace := true
+	for _, r := range text {
+		if unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		if r >= 0xFF01 && r <= 0xFF5E {
+			r -= 0xFEE0
+		}
+		if unicode.IsSpace(r) {
+			if !lastSpace {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+			continue
+		}
+		lastSpace = false
+		b.WriteRune(r)
+	}
+	return strings.ToLower(strings.TrimSpace(b.String()))
+}
+
+// compactModerationKeywordText removes whitespace, punctuation, and symbols from
+// normalized text to catch space/hyphen-split keyword obfuscations.
+func compactModerationKeywordText(normalized string) string {
+	if normalized == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(normalized))
+	for _, r := range normalized {
+		if unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func keywordEligibleForCompactMatch(compact string) bool {
+	if compact == "" {
+		return false
+	}
+	runeCount := 0
+	hasCJK := false
+	for _, r := range compact {
+		runeCount++
+		if unicode.Is(unicode.Han, r) {
+			hasCJK = true
+		}
+	}
+	if hasCJK {
+		return runeCount >= compactKeywordMinCJKRunes
+	}
+	return runeCount >= compactKeywordMinNonCJKRunes
+}
+
 func newContentModerationKeywordMatcher(keywords []string) *contentModerationKeywordMatcher {
 	if len(keywords) == 0 {
 		return nil
 	}
 
-	buildNodes := []contentModerationKeywordNode{newContentModerationKeywordNode()}
-	buildEdges := make([]contentModerationKeywordBuildEdge, 0)
 	originalKeywords := append([]string(nil), keywords...)
+	exactPatterns := make([]acKeywordPattern, 0, len(keywords))
+	compactPatterns := make([]acKeywordPattern, 0, len(keywords))
 
 	for keywordIndex, keyword := range keywords {
-		if keyword == "" {
+		norm := normalizeModerationKeywordText(keyword)
+		if norm == "" {
+			continue
+		}
+		exactPatterns = append(exactPatterns, acKeywordPattern{
+			pattern:      norm,
+			keywordIndex: int32(keywordIndex),
+		})
+		compact := compactModerationKeywordText(norm)
+		if keywordEligibleForCompactMatch(compact) {
+			compactPatterns = append(compactPatterns, acKeywordPattern{
+				pattern:      compact,
+				keywordIndex: int32(keywordIndex),
+			})
+		}
+	}
+
+	exact := buildACKeywordAutomaton(exactPatterns)
+	compact := buildACKeywordAutomaton(compactPatterns)
+	if exact == nil && compact == nil {
+		return nil
+	}
+	return &contentModerationKeywordMatcher{
+		exact:    exact,
+		compact:  compact,
+		keywords: originalKeywords,
+	}
+}
+
+func buildACKeywordAutomaton(patterns []acKeywordPattern) *acKeywordAutomaton {
+	if len(patterns) == 0 {
+		return nil
+	}
+
+	buildNodes := []contentModerationKeywordNode{newContentModerationKeywordNode()}
+	buildEdges := make([]contentModerationKeywordBuildEdge, 0)
+
+	for _, item := range patterns {
+		if item.pattern == "" {
 			continue
 		}
 		state := int32(0)
-		for _, label := range []byte(strings.ToLower(keyword)) {
+		for _, label := range []byte(item.pattern) {
 			next := contentModerationKeywordBuildTransition(buildNodes, buildEdges, state, label)
 			if next < 0 {
 				next = int32(len(buildNodes))
@@ -57,9 +175,7 @@ func newContentModerationKeywordMatcher(keywords []string) *contentModerationKey
 			}
 			state = next
 		}
-		if current := buildNodes[state].bestKeyword; current < 0 || int32(keywordIndex) < current {
-			buildNodes[state].bestKeyword = int32(keywordIndex)
-		}
+		buildNodes[state].bestKeyword = minKeywordIndex(buildNodes[state].bestKeyword, item.keywordIndex)
 	}
 
 	if len(buildNodes) == 1 {
@@ -118,11 +234,10 @@ func newContentModerationKeywordMatcher(keywords []string) *contentModerationKey
 		edges = append(edges, outgoing[:count]...)
 	}
 
-	return &contentModerationKeywordMatcher{
+	return &acKeywordAutomaton{
 		nodes:           buildNodes,
 		edges:           edges,
 		rootTransitions: rootTransitions,
-		keywords:        originalKeywords,
 	}
 }
 
@@ -165,28 +280,20 @@ func minKeywordIndex(left, right int32) int32 {
 }
 
 func (m *contentModerationKeywordMatcher) Match(text string) (string, bool) {
-	if m == nil || text == "" || len(m.nodes) == 0 || len(m.keywords) == 0 {
+	if m == nil || text == "" || len(m.keywords) == 0 {
 		return "", false
 	}
-	lower := strings.ToLower(text)
-	state := int32(0)
+	norm := normalizeModerationKeywordText(text)
+	if norm == "" {
+		return "", false
+	}
 	bestKeyword := int32(-1)
-	for index := 0; index < len(lower); index++ {
-		label := lower[index]
-		for {
-			next := m.next(state, label)
-			if next != 0 {
-				state = next
-				break
-			}
-			if state == 0 {
-				break
-			}
-			state = m.nodes[state].failure
-		}
-		bestKeyword = minKeywordIndex(bestKeyword, m.nodes[state].bestKeyword)
-		if bestKeyword == 0 {
-			return m.keywords[0], true
+	if m.exact != nil {
+		bestKeyword = m.exact.matchIndex(norm)
+	}
+	if bestKeyword != 0 && m.compact != nil {
+		if compact := compactModerationKeywordText(norm); compact != "" {
+			bestKeyword = minKeywordIndex(bestKeyword, m.compact.matchIndex(compact))
 		}
 	}
 	if bestKeyword < 0 || int(bestKeyword) >= len(m.keywords) {
@@ -195,19 +302,46 @@ func (m *contentModerationKeywordMatcher) Match(text string) (string, bool) {
 	return m.keywords[bestKeyword], true
 }
 
-func (m *contentModerationKeywordMatcher) next(state int32, label byte) int32 {
-	if state == 0 {
-		return m.rootTransitions[label]
+func (a *acKeywordAutomaton) matchIndex(input string) int32 {
+	if a == nil || input == "" || len(a.nodes) == 0 {
+		return -1
 	}
-	if state < 0 || int(state) >= len(m.nodes) {
+	state := int32(0)
+	bestKeyword := int32(-1)
+	for index := 0; index < len(input); index++ {
+		label := input[index]
+		for {
+			next := a.next(state, label)
+			if next != 0 {
+				state = next
+				break
+			}
+			if state == 0 {
+				break
+			}
+			state = a.nodes[state].failure
+		}
+		bestKeyword = minKeywordIndex(bestKeyword, a.nodes[state].bestKeyword)
+		if bestKeyword == 0 {
+			return 0
+		}
+	}
+	return bestKeyword
+}
+
+func (a *acKeywordAutomaton) next(state int32, label byte) int32 {
+	if state == 0 {
+		return a.rootTransitions[label]
+	}
+	if state < 0 || int(state) >= len(a.nodes) {
 		return 0
 	}
-	node := m.nodes[state]
+	node := a.nodes[state]
 	left := int(node.edgeStart)
 	right := left + int(node.edgeCount)
 	for left < right {
 		middle := left + (right-left)/2
-		edge := m.edges[middle]
+		edge := a.edges[middle]
 		if edge.label < label {
 			left = middle + 1
 			continue
@@ -215,8 +349,8 @@ func (m *contentModerationKeywordMatcher) next(state int32, label byte) int32 {
 		right = middle
 	}
 	end := int(node.edgeStart) + int(node.edgeCount)
-	if left < end && m.edges[left].label == label {
-		return m.edges[left].target
+	if left < end && a.edges[left].label == label {
+		return a.edges[left].target
 	}
 	return 0
 }

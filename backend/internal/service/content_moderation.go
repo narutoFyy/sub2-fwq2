@@ -63,6 +63,8 @@ const (
 	defaultContentModerationTimeoutMS = 3000
 	maxContentModerationTimeoutMS     = 30000
 	maxModerationInputRunes           = 12000
+	moderationInputHeadRunes          = 4000
+	moderationInputTruncateSeparator  = " ... "
 	maxModerationExcerptRunes         = 240
 
 	defaultContentModerationWorkerCount          = 4
@@ -341,7 +343,7 @@ func (in *ContentModerationInput) Normalize() {
 	if in == nil {
 		return
 	}
-	in.Text = trimRunes(normalizeContentModerationText(in.Text), maxModerationInputRunes)
+	in.Text = trimModerationInputRunes(normalizeContentModerationText(in.Text), maxModerationInputRunes)
 	in.Images = normalizeModerationImages(in.Images)
 }
 
@@ -2634,7 +2636,7 @@ func moderationAPIKeyHash(key string) string {
 }
 
 func buildModerationTestInput(prompt string, images []string) (any, int, error) {
-	prompt = trimRunes(normalizeContentModerationText(prompt), maxModerationInputRunes)
+	prompt = trimModerationInputRunes(normalizeContentModerationText(prompt), maxModerationInputRunes)
 	normalizedImages := make([]string, 0, len(images))
 	for _, image := range images {
 		image = strings.TrimSpace(image)
@@ -2917,16 +2919,29 @@ func contentModerationModelListContains(models []string, model string) bool {
 }
 
 func matchBlockedKeyword(text string, keywords []string) (string, bool) {
-	if text == "" || len(keywords) == 0 {
+	normText := normalizeModerationKeywordText(text)
+	if normText == "" || len(keywords) == 0 {
 		return "", false
 	}
-	lower := strings.ToLower(text)
+	compactText := ""
+	compactComputed := false
 	for _, kw := range keywords {
-		if kw == "" {
+		normKW := normalizeModerationKeywordText(kw)
+		if normKW == "" {
 			continue
 		}
-		if strings.Contains(lower, strings.ToLower(kw)) {
+		if strings.Contains(normText, normKW) {
 			return kw, true
+		}
+		compactKW := compactModerationKeywordText(normKW)
+		if keywordEligibleForCompactMatch(compactKW) {
+			if !compactComputed {
+				compactText = compactModerationKeywordText(normText)
+				compactComputed = true
+			}
+			if compactText != "" && strings.Contains(compactText, compactKW) {
+				return kw, true
+			}
 		}
 	}
 	return "", false
@@ -3022,6 +3037,24 @@ func trimRunes(text string, max int) string {
 		return text
 	}
 	return string(runes[:max])
+}
+
+// trimModerationInputRunes preserves both head context and trailing user prompt
+// when an input exceeds max runes, blocking prefix-padding truncation bypasses.
+func trimModerationInputRunes(text string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	runes := []rune(text)
+	if len(runes) <= max {
+		return text
+	}
+	sepRunes := []rune(moderationInputTruncateSeparator)
+	if moderationInputHeadRunes <= 0 || moderationInputHeadRunes+len(sepRunes) >= max {
+		return string(runes[:max])
+	}
+	tail := max - moderationInputHeadRunes - len(sepRunes)
+	return string(runes[:moderationInputHeadRunes]) + moderationInputTruncateSeparator + string(runes[len(runes)-tail:])
 }
 
 func maskSecretTail(secret string) string {

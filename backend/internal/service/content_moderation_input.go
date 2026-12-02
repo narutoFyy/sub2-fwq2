@@ -9,25 +9,31 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+const (
+	systemReminderOpenTag  = "<system-reminder>"
+	systemReminderCloseTag = "</system-reminder>"
+)
+
 func ExtractContentModerationText(protocol string, body []byte) string {
 	return ExtractContentModerationInput(protocol, body).Text
 }
 
 func ExtractContentModerationInput(protocol string, body []byte) ContentModerationInput {
-	return extractContentModerationInput(protocol, body, true)
+	return extractContentModerationInput(protocol, body, true, true)
 }
 
-// Keyword checks share semantic moderation's current-user boundaries, but must
-// inspect client-supplied reminder blocks as ordinary user text.
+// Keyword checks strip client-harness <system-reminder> blocks so normal IDE/agent
+// instructions cannot false-positive on blocked keywords, while keeping full
+// untruncated user text outside those tags.
 func extractContentModerationKeywordText(protocol string, body []byte) string {
-	return extractContentModerationInput(protocol, body, false).Text
+	return extractContentModerationInput(protocol, body, true, false).Text
 }
 
 type moderationTextCollector struct {
 	filterReminders bool
 }
 
-func extractContentModerationInput(protocol string, body []byte, filterReminders bool) ContentModerationInput {
+func extractContentModerationInput(protocol string, body []byte, filterReminders bool, truncate bool) ContentModerationInput {
 	collector := moderationTextCollector{filterReminders: filterReminders}
 	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return ContentModerationInput{}
@@ -59,7 +65,7 @@ func extractContentModerationInput(protocol string, body []byte, filterReminders
 		Text:   normalizeContentModerationText(strings.Join(parts, "\n")),
 		Images: normalizeModerationImages(images),
 	}
-	if filterReminders {
+	if truncate {
 		out.Normalize()
 	}
 	return out
@@ -181,9 +187,7 @@ func (collector moderationTextCollector) collectAnthropicUserContentValue(value 
 	case !value.Exists():
 		return
 	case value.Type == gjson.String:
-		if !collector.filterReminders || !isAnthropicSystemReminderText(value.String()) {
-			collector.addModerationText(parts, value.String())
-		}
+		collector.addModerationText(parts, value.String())
 	case value.IsArray():
 		value.ForEach(func(_, item gjson.Result) bool {
 			collector.collectAnthropicUserContentValue(item, parts, images)
@@ -193,7 +197,7 @@ func (collector moderationTextCollector) collectAnthropicUserContentValue(value 
 		typ := strings.ToLower(strings.TrimSpace(value.Get("type").String()))
 		switch typ {
 		case "", "text", "input_text", "message":
-			if value.Get("text").Exists() && (!collector.filterReminders || !isAnthropicSystemReminderText(value.Get("text").String())) {
+			if value.Get("text").Exists() {
 				collector.addModerationText(parts, value.Get("text").String())
 			}
 			if value.Get("content").Exists() {
@@ -203,10 +207,6 @@ func (collector moderationTextCollector) collectAnthropicUserContentValue(value 
 			collector.collectContentValue(value, parts, images)
 		}
 	}
-}
-
-func isAnthropicSystemReminderText(text string) bool {
-	return strings.HasPrefix(strings.TrimSpace(text), "<system-reminder>")
 }
 
 func (collector moderationTextCollector) collectLastResponsesInput(input gjson.Result, parts *[]string, images *[]string) {
@@ -392,14 +392,46 @@ func limitContentModerationImages(images []string) []string {
 }
 
 func (collector moderationTextCollector) addModerationText(parts *[]string, text string) {
+	if collector.filterReminders {
+		text = stripSystemReminderTags(text)
+	}
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return
 	}
-	if collector.filterReminders && strings.Contains(text, "<system-reminder>") {
-		return
-	}
 	*parts = append(*parts, text)
+}
+
+func stripSystemReminderTags(text string) string {
+	if !strings.Contains(text, systemReminderOpenTag) {
+		return text
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	rest := text
+	for len(rest) > 0 {
+		start := strings.Index(rest, systemReminderOpenTag)
+		if start < 0 {
+			if b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			b.WriteString(rest)
+			break
+		}
+		if start > 0 {
+			if b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			b.WriteString(rest[:start])
+		}
+		afterOpen := rest[start+len(systemReminderOpenTag):]
+		end := strings.Index(afterOpen, systemReminderCloseTag)
+		if end < 0 {
+			break
+		}
+		rest = afterOpen[end+len(systemReminderCloseTag):]
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func normalizeContentModerationText(text string) string {

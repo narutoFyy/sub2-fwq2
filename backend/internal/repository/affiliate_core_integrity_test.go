@@ -35,7 +35,7 @@ func TestAffiliateCoreIntegrity(t *testing.T) {
 	defer cancel()
 	db, err := sql.Open("postgres", dsn)
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	db.SetMaxOpenConns(12)
 	require.NoError(t, db.PingContext(ctx))
 	require.NoError(t, ApplyMigrations(ctx, db))

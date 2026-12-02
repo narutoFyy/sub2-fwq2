@@ -648,9 +648,10 @@ SET step1_reward_status = $1,
 WHERE user_id = $3`, st, service.AffiliateStep1Bonus, inviteeID); err != nil {
 				return err
 			}
-			if st == "granted" {
+			switch st {
+			case "granted":
 				outcome.Step1Granted = service.AffiliateStep1Bonus
-			} else if st == "pending_review" {
+			case "pending_review":
 				outcome.Step1PendingRev = true
 			}
 		}
@@ -682,9 +683,10 @@ SET step2_reward_status = $1,
 WHERE user_id = $3`, st, service.AffiliateStep2Bonus, inviteeID); err != nil {
 				return err
 			}
-			if st == "granted" {
+			switch st {
+			case "granted":
 				outcome.Step2Granted = service.AffiliateStep2Bonus
-			} else if st == "pending_review" {
+			case "pending_review":
 				outcome.Step2PendingRev = true
 			}
 		}
@@ -718,9 +720,10 @@ WHERE user_id = $3`, st, service.AffiliateStep2Bonus, inviteeID); err != nil {
 		if err != nil {
 			return err
 		}
-		if st == "granted" {
+		switch st {
+		case "granted":
 			outcome.TierBonusGranted += tier.DeltaBonus
-		} else if st == "pending_review" {
+		case "pending_review":
 			outcome.TierPendingReview = true
 		}
 	}

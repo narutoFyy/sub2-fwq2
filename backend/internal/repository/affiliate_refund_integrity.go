@@ -17,7 +17,7 @@ AND qualified_at <= created_at + INTERVAL '30 days' AND total_paid_amount >= $2 
 	if err != nil {
 		return 0, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var count int
 	var paid float64
 	if rows.Next() {
@@ -66,7 +66,7 @@ AND g.created_at <= ua.created_at + INTERVAL '30 days')`, grantID, inviteeID.Int
 		if err != nil {
 			return false, err
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		var eligible bool
 		if rows.Next() {
 			if err := rows.Scan(&eligible); err != nil {
