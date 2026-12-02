@@ -1,7 +1,7 @@
 # Production deployment and existing GPT-6.2 whitelist backfill
 
 Status: active
-Current task: P3
+Current task: P4
 Execution mode: state-main
 Plan topology: linear
 Child agents: none
@@ -22,10 +22,16 @@ Child agents: none
 | --- | --- | --- | --- |
 | P1 | done | Inventory, migration preflight, Linux artifact and scoped backfill plan | exact runtime identity, checksum-compatible old SQL, safe account cohort |
 | P2 | done | Verified full DB backup and per-node rollback backups | nonempty archive, pg_restore listing/checksums; preserved env/binary |
-| P3 | implementing | Gray deployment, migrations and GPT-6.2 account backfill | new app healthy; 5 migrations; only intended missing model entries changed |
-| P4 | pending | Finish all nodes, public/admin checks, cleanup and records | all nodes same artifact; real routes healthy; one runtime rollback per host; project state current |
+| P3 | done | Gray deployment, migrations and GPT-6.2 account backfill | new app healthy; 5 migrations; only intended missing model entries changed |
+| P4 | implementing | Finish all nodes, public/admin checks, cleanup and records | all nodes same artifact; real routes healthy; one runtime rollback per host; project state current |
 
 ## Execution record
+
+- `.110` old shutdown hit existing 90s systemd timeout; new app initially could not connect to PostgreSQL. Live inspection found both WireGuard runtime endpoints had drifted to inner tunnel addresses and last handshake was several days old. Restored database `wg1` peer endpoint to its existing config value `64.83.11.110:51821` (no key/config/firewall changes); ping and DB connectivity recovered, app health/version/routes passed. New app restarted once during recovery; subsequent health stable.
+- Scoped account rollback SQL was executed as a rollback-only preview against all 84 updated rows: compare-before-write guard, restoration and outbox statements passed, final ROLLBACK confirmed; production account mappings remain patched.
+
+- P3 implementing -> main_verify -> done: `.189` healthy at new version; all 5 migrations applied (318 total records), authenticated admin list/dashboard and 6 embedded assets return 200. Backfill committed exactly 84 accounts; protected-field hash and exact expected mapping checks passed in transaction, no eligible rows remain missing either key. Active explicit GPT-6.2 maps: 29 accounts. Scoped rollback SQL saved with compare-before-write guard next to full database backup.
+- P4 pending -> ready -> implementing: `.159` activated and verified with unchanged env and zero restart loops; `.110` activated after restoring its pre-existing stale WireGuard peer endpoint; `.67` activation is last.
 
 - P1 implementing -> main_verify -> done: migration compatibility and Linux artifact verified; 84-row production backfill preview rolled back, no provider-specific map changes. Scoped SQL tested with 12 local representative fixtures; repeated apply is idempotent.
 - P2 pending -> ready -> implementing -> main_verify -> done: full online MVCC PostgreSQL backup 517,450,337 bytes, pg_restore archive list 1377 entries, SHA256 verified; each node running binary, env, unit and app config copied and hash-matched in restricted rollback directory. All four staged artifacts match SHA256 `1301316b86bd315d4a6e062e52684ac28dddbf0de664e124a0feb7e7acaa39fd`.
