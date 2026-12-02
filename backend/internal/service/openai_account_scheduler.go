@@ -77,6 +77,7 @@ type OpenAIAccountScheduleRequest struct {
 	StickyPreviousAccountID int64
 	StickyWeighted          bool
 	SubscriptionPriority    bool
+	StrictPriority          bool
 	PreserveStickyBinding   bool
 	// DisableStickyEscape keeps task-owner lookups on their account even when
 	// generic sticky health or concurrency heuristics would prefer another.
@@ -384,6 +385,11 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	ctx context.Context,
 	req OpenAIAccountScheduleRequest,
 ) (selection *AccountSelectionResult, decision OpenAIAccountScheduleDecision, err error) {
+	if req.StrictPriority {
+		// Priority applies only after continuation and existing session bindings.
+		req.StickyWeighted = false
+		req.SubscriptionPriority = false
+	}
 	if s != nil && s.service != nil && s.service.openAIGroupRequiresPrivacySet(ctx, req.GroupID) {
 		req.RequirePrivacySet = true
 	}
@@ -907,6 +913,27 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 		candidates:                candidates,
 		staleSnapshotCompactRetry: staleSnapshotCompactRetry,
 		candidateCount:            len(candidates),
+	}
+	if req.StrictPriority {
+		plan.selectionOrder = append([]openAIAccountCandidateScore(nil), candidates...)
+		if s.service.schedulerSnapshot != nil {
+			plan.selectionOrder = append(plan.selectionOrder, staleSnapshotCompactRetry...)
+		}
+		sort.SliceStable(plan.selectionOrder, func(i, j int) bool {
+			a, b := plan.selectionOrder[i], plan.selectionOrder[j]
+			if a.account.Priority != b.account.Priority {
+				return a.account.Priority < b.account.Priority
+			}
+			if req.RequireCompact && openAICompactSupportTier(a.account) != openAICompactSupportTier(b.account) {
+				return openAICompactSupportTier(a.account) > openAICompactSupportTier(b.account)
+			}
+			if a.loadInfo.LoadRate != b.loadInfo.LoadRate {
+				return a.loadInfo.LoadRate < b.loadInfo.LoadRate
+			}
+			return s.service.isBetterAccount(a.account, b.account)
+		})
+		plan.topK = len(plan.selectionOrder)
+		return plan
 	}
 	if len(candidates) == 0 {
 		plan.selectionOrder = s.buildOpenAISelectionOrder(req, plan)
@@ -1507,7 +1534,11 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 
 	loadMap := map[int64]*AccountLoadInfo{}
 	if s.service.concurrencyService != nil {
-		if batchLoad, loadErr := s.service.concurrencyService.GetAccountsLoadBatch(ctx, loadReq); loadErr == nil {
+		getLoad := s.service.concurrencyService.GetAccountsLoadBatch
+		if req.StrictPriority {
+			getLoad = s.service.concurrencyService.GetAccountsLoadBatchFresh
+		}
+		if batchLoad, loadErr := getLoad(ctx, loadReq); loadErr == nil {
 			loadMap = batchLoad
 		}
 	}
@@ -2507,8 +2538,9 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	}
 	stickyWeighted := s.isOpenAIAdvancedSchedulerStickyWeightedEnabled(ctx)
 	subscriptionPriority := s.isOpenAIAdvancedSchedulerSubscriptionPriorityEnabled(ctx)
+	strictPriority := s.settingService.groupPrioritySchedulingEnabled(ctx, groupID)
 	stickyPreviousAccountID := int64(0)
-	if stickyWeighted && previousResponseCanMove && strings.TrimSpace(previousResponseID) != "" && platform == PlatformOpenAI {
+	if !strictPriority && stickyWeighted && previousResponseCanMove && strings.TrimSpace(previousResponseID) != "" && platform == PlatformOpenAI {
 		stickyPreviousAccountID = s.ResolveAccountIDByPreviousResponseIDForScheduler(ctx, groupID, previousResponseID, requestedModel, excludedIDs, requiredCapability, requireCompact)
 	}
 
@@ -2521,6 +2553,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 		StickyPreviousAccountID: stickyPreviousAccountID,
 		StickyWeighted:          stickyWeighted,
 		SubscriptionPriority:    subscriptionPriority,
+		StrictPriority:          strictPriority,
 		PreserveStickyBinding:   preserveStickyBinding,
 		RequirePrivacySet:       s.openAIGroupRequiresPrivacySet(ctx, groupID),
 		PreviousResponseID:      previousResponseID,

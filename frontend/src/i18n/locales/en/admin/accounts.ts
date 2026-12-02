@@ -1,5 +1,25 @@
 export default {
     accounts: {
+      priorityScheduling: {
+        title: 'Force account priority',
+        group: 'Group',
+        selectGroup: 'Select a group',
+        duration: 'Duration',
+        timed: 'By the hour',
+        permanent: 'Permanent',
+        hours: 'Hours (1–8760)',
+        disabled: 'Off',
+        activePermanent: 'On · Permanent',
+        activeUntil: 'On · Ends {time}',
+        enable: 'Enable',
+        update: 'Update duration',
+        disable: 'Turn off',
+        saved: 'Saved',
+        loading: 'Loading settings…',
+        retry: 'Retry',
+        loadFailed: 'Could not load the scheduling settings for this group.',
+        saveFailed: 'Could not save. Try again.'
+      },
       title: 'Account Management',
       description: 'Manage AI platform accounts and credentials',
       createAccount: 'Create Account',

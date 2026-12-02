@@ -21,6 +21,23 @@ export interface LiveCapability {
   reason?: string
 }
 
+export interface GroupPriorityScheduling {
+  enabled: boolean
+  expires_at: string | null
+}
+
+export type GroupPrioritySchedulingUpdate = { mode: 'off' | 'permanent' } | { mode: 'timed'; hours: number }
+
+export async function getPriorityScheduling(id: number, signal?: AbortSignal): Promise<GroupPriorityScheduling> {
+  const { data } = await apiClient.get<GroupPriorityScheduling>(`/admin/groups/${id}/priority-scheduling`, { signal })
+  return data
+}
+
+export async function updatePriorityScheduling(id: number, update: GroupPrioritySchedulingUpdate): Promise<GroupPriorityScheduling> {
+  const { data } = await apiClient.put<GroupPriorityScheduling>(`/admin/groups/${id}/priority-scheduling`, update)
+  return data
+}
+
 /**
  * List all groups with pagination
  * @param page - Page number (default: 1)
@@ -476,6 +493,8 @@ export const groupsAPI = {
   getByPlatform,
   getAllIncludingInactive,
   getLiveCapability,
+  getPriorityScheduling,
+  updatePriorityScheduling,
   getById,
   getModelAllowlistCandidates,
   create,

@@ -22,6 +22,7 @@ import (
 
 // GroupHandler handles admin group management
 type GroupHandler struct {
+	settingService       *service.SettingService
 	adminService         service.AdminService
 	dashboardService     *service.DashboardService
 	groupCapacityService *service.GroupCapacityService
@@ -102,6 +103,12 @@ func NewGroupHandlerWithConfig(adminService service.AdminService, dashboardServi
 		groupCapacityService: groupCapacityService,
 		cfg:                  cfg,
 	}
+}
+
+func ProvideGroupHandler(adminService service.AdminService, dashboardService *service.DashboardService, groupCapacityService *service.GroupCapacityService, cfg *config.Config, settingService *service.SettingService) *GroupHandler {
+	h := NewGroupHandlerWithConfig(adminService, dashboardService, groupCapacityService, cfg)
+	h.settingService = settingService
+	return h
 }
 
 func (h *GroupHandler) isSimpleMode() bool {

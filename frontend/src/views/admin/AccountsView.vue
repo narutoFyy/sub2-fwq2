@@ -16,6 +16,9 @@
             @refresh="handleManualRefresh"
             @create="showCreate = true"
           >
+            <template #beforeCreate>
+              <GroupPrioritySchedulingControl v-if="!authStore.isSimpleMode" :groups="groups" />
+            </template>
             <template #after>
               <button
                 type="button"
@@ -556,6 +559,7 @@ import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { CreateAccountModal, EditAccountModal, BulkEditAccountModal, SyncFromCrsModal, TempUnschedStatusModal } from '@/components/account'
 import AccountTableActions from '@/components/admin/account/AccountTableActions.vue'
+import GroupPrioritySchedulingControl from '@/components/admin/account/GroupPrioritySchedulingControl.vue'
 import AccountTableFilters from '@/components/admin/account/AccountTableFilters.vue'
 import AccountBulkActionsBar from '@/components/admin/account/AccountBulkActionsBar.vue'
 import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
@@ -2177,7 +2181,7 @@ const applyOAuthMonitorOverview = (overview: OAuthAccountMonitorOverview) => {
 }
 
 const oauthMonitorRowStatus = (accountID: number) => {
-  const monitored = oauthMonitorOverview.value?.config.account_ids.includes(accountID) ?? false
+  const monitored = oauthMonitorOverview.value?.config.account_ids?.includes(accountID) ?? false
   const globalEnabled = oauthMonitorOverview.value?.config.enabled ?? false
   const state = oauthMonitorStates.value[String(accountID)]
   if (!monitored) return { label: '未监控', className: 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300' }
