@@ -1,7 +1,7 @@
 # Production deployment and existing GPT-6.2 whitelist backfill
 
 Status: active
-Current task: P1
+Current task: P3
 Execution mode: state-main
 Plan topology: linear
 Child agents: none
@@ -20,12 +20,16 @@ Child agents: none
 
 | ID | Status | Work | Acceptance |
 | --- | --- | --- | --- |
-| P1 | implementing | Inventory, migration preflight, Linux artifact and scoped backfill plan | exact runtime identity, checksum-compatible old SQL, safe account cohort |
-| P2 | pending | Verified full DB backup and per-node rollback backups | nonempty archive, pg_restore listing/checksums; preserved env/binary |
-| P3 | pending | Gray deployment, migrations and GPT-6.2 account backfill | new app healthy; 5 migrations; only intended missing model entries changed |
+| P1 | done | Inventory, migration preflight, Linux artifact and scoped backfill plan | exact runtime identity, checksum-compatible old SQL, safe account cohort |
+| P2 | done | Verified full DB backup and per-node rollback backups | nonempty archive, pg_restore listing/checksums; preserved env/binary |
+| P3 | implementing | Gray deployment, migrations and GPT-6.2 account backfill | new app healthy; 5 migrations; only intended missing model entries changed |
 | P4 | pending | Finish all nodes, public/admin checks, cleanup and records | all nodes same artifact; real routes healthy; one runtime rollback per host; project state current |
 
 ## Execution record
+
+- P1 implementing -> main_verify -> done: migration compatibility and Linux artifact verified; 84-row production backfill preview rolled back, no provider-specific map changes. Scoped SQL tested with 12 local representative fixtures; repeated apply is idempotent.
+- P2 pending -> ready -> implementing -> main_verify -> done: full online MVCC PostgreSQL backup 517,450,337 bytes, pg_restore archive list 1377 entries, SHA256 verified; each node running binary, env, unit and app config copied and hash-matched in restricted rollback directory. All four staged artifacts match SHA256 `1301316b86bd315d4a6e062e52684ac28dddbf0de664e124a0feb7e7acaa39fd`.
+- P3 pending -> ready -> implementing: start `.189` gray release only after verified backups and successful scoped backfill preview.
 
 - P1 pending -> ready -> implementing. Pressure check: empty maps already allow all, and some OpenAI API-key accounts only proxy images/Gemini/MiniMax. Updating all OpenAI rows would incorrectly advertise GPT-6.2 for those providers. Cohort requires an existing GPT text mapping; add only absent keys, retain every existing entry.
 - Runtime inventory: four binaries are `0.2.19-img.2b3804f02`, SHA256 `11ac5613d7e3716ef97f27e71400b99aa71736d224b0271068d5bb6953937703`; systemd layout confirmed. `.110` uses port 8090, other nodes use 18080. Existing release manifest is stale and will be replaced after activation.
