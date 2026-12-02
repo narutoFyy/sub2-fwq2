@@ -1,3 +1,36 @@
+# Official upstream sync and default GPT-6.2 support
+
+Status: active
+Current task: T1
+Execution mode: state-main
+Plan topology: linear
+Child agents: none
+
+## Confirmed scope
+
+- User selected full official main merge, preserving fork behavior, with default GPT-6.2 support after account import as the priority.
+- Local repository and local test fixtures only. No push, production deployment, production account edits, or paid upstream probes.
+- Reuse official Wei-Shaw/sub2api; local changes limited to merge compatibility and necessary regression coverage.
+- Preserve manual model restrictions. Report old persisted whitelist limitations separately.
+- Safety checkpoint: `26ab9e17d`, preserving all 21 pre-existing modified files (506 insertions / 155 deletions).
+- Working branch: `sync/official-main-gpt62-20261201`.
+- Delivery truth: local tests and representative import/forwarding harness only; actual account entitlement and production remain unverified.
+
+## Tasks
+
+| ID | Status | Work | Verification |
+| --- | --- | --- | --- |
+| T1 | implementing | Snapshot and lock official target | clean checkpoint, exact upstream SHA |
+| T2 | pending | Merge official main; retain fork behavior and migration compatibility | no conflict markers, migration review, compile |
+| T3 | pending | Verify GPT-6.2 import defaults, catalog, scheduling, forwarding, pricing | focused frontend/backend harness and regression tests |
+| T4 | pending | Full regression/build and final delivery review | backend unit/integration where available, frontend critical tests/build, diff review |
+
+## Execution record
+
+- 2026-12-01 T1 pending -> ready -> implementing. Pressure check: snapshot must include all pre-existing work; clean Git plus checkpoint tree is the evidence. Separate branch provides a smaller rollback boundary than editing main.
+
+---
+
 # Model Radar implementation
 
 Status: complete
