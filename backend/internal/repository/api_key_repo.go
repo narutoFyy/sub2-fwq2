@@ -999,6 +999,7 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 		AllowMessagesDispatch:           g.AllowMessagesDispatch,
 		AllowLive:                       g.AllowLive,
 		ForceOpenAIFast:                 g.ForceOpenaiFast,
+		ForceOpenAIUltrafast:            g.ForceOpenaiUltrafast,
 		FreeOpenAIFast:                  g.FreeOpenaiFast,
 		RequireOAuthOnly:                g.RequireOauthOnly,
 		RequirePrivacySet:               g.RequirePrivacySet,
@@ -1074,6 +1075,7 @@ func selectAuthGroupFields(q *dbent.GroupQuery) {
 		group.FieldAllowMessagesDispatch,
 		group.FieldAllowLive,
 		group.FieldForceOpenaiFast,
+		group.FieldForceOpenaiUltrafast,
 		group.FieldFreeOpenaiFast,
 		group.FieldDefaultMappedModel,
 		group.FieldMessagesDispatchModelConfig,
@@ -1093,5 +1095,6 @@ func selectAuthGroupFields(q *dbent.GroupQuery) {
 		group.FieldProfitControlEnabled,
 		group.FieldProfitMinMargin,
 		group.FieldProfitSafetyBuffer,
+		group.FieldRequirePrivacySet,
 	)
 }

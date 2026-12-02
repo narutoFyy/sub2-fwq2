@@ -89,9 +89,11 @@ func TestAPIKeyAllGroupIDs(t *testing.T) {
 func TestAPIKeyAuthSnapshotExtraGroupsRoundtrip(t *testing.T) {
 	svc := &APIKeyService{}
 	apiKey := profitAuthTestAPIKey()
+	apiKey.Group.ForceOpenAIUltrafast = true
+	apiKey.Group.RequirePrivacySet = true
 	apiKey.ExtraGroupIDs = []int64{61, 62}
 	apiKey.ExtraGroups = []*Group{
-		{ID: 61, Name: "claude-pool", Platform: PlatformAnthropic, Status: StatusActive, Hydrated: true, RateMultiplier: 1.5,
+		{ID: 61, Name: "claude-pool", Platform: PlatformAnthropic, Status: StatusActive, Hydrated: true, RateMultiplier: 1.5, ForceOpenAIUltrafast: true, RequirePrivacySet: true,
 			ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{"claude-*"}}},
 		{ID: 62, Name: "grok-pool", Platform: PlatformGrok, Status: StatusActive, Hydrated: true, ProfitControlEnabled: true, ProfitMinMargin: 0.3},
 	}
@@ -112,6 +114,8 @@ func TestAPIKeyAuthSnapshotExtraGroupsRoundtrip(t *testing.T) {
 	require.Equal(t, int64(61), got.ExtraGroups[0].ID)
 	require.Equal(t, PlatformAnthropic, got.ExtraGroups[0].Platform)
 	require.True(t, got.ExtraGroups[0].Hydrated)
+	require.True(t, got.ExtraGroups[0].ForceOpenAIUltrafast)
+	require.True(t, got.ExtraGroups[0].RequirePrivacySet)
 	require.InDelta(t, 1.5, got.ExtraGroups[0].RateMultiplier, 1e-12)
 	require.True(t, got.ExtraGroups[0].ModelAllowlist.Enabled)
 	require.True(t, got.ExtraGroups[1].ProfitControlEnabled)
@@ -119,4 +123,6 @@ func TestAPIKeyAuthSnapshotExtraGroupsRoundtrip(t *testing.T) {
 	// 主分组不受影响
 	require.NotNil(t, got.Group)
 	require.True(t, got.Group.ProfitControlEnabled)
+	require.True(t, got.Group.ForceOpenAIUltrafast)
+	require.True(t, got.Group.RequirePrivacySet)
 }

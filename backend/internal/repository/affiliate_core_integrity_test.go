@@ -92,6 +92,40 @@ func TestAffiliateCoreIntegrity(t *testing.T) {
 		}
 	}
 
+	t.Run("combined_billing_preserves_referral_rewards_trial_expiry_and_idempotency", func(t *testing.T) {
+		reset(t)
+		inviter := mkuser(t, "combined-inviter")
+		id := bind(t, inviter, "combined-child")
+		key, err := client.APIKey.Create().SetUserID(id).SetKey("combined-fixture-key").SetName("test").Save(ctx)
+		require.NoError(t, err)
+		_, err = repo.RecordInviteePaidRecharge(ctx, id, 10, nil, 0)
+		require.NoError(t, err)
+		exec(t, "UPDATE users SET balance=11 WHERE id=$1", id)
+		exec(t, `UPDATE user_affiliates SET trial_bonus_amount=1,trial_bonus_status='active',trial_granted_at=NOW()-INTERVAL '2 days',trial_expires_at=NOW()-INTERVAL '1 day' WHERE user_id=$1`, id)
+		billing := NewUsageBillingRepository(client, db)
+		cmds := []*service.UsageBillingCommand{
+			{RequestID: "combined-first", UserID: id, APIKeyID: key.ID, BalanceCost: 1.5},
+			{RequestID: "combined-second", UserID: id, APIKeyID: key.ID, BalanceCost: 1.5},
+		}
+		outcomes, err := billing.ApplyBatch(ctx, cmds)
+		require.NoError(t, err)
+		require.Len(t, outcomes, 2)
+		require.True(t, outcomes[0].Result.Applied)
+		require.True(t, outcomes[1].Result.Applied)
+		require.InDelta(t, 1, outcomes[0].Result.TrialBonusExpiredAmount, 1e-8)
+		require.InDelta(t, 8.5, *outcomes[0].Result.NewBalance, 1e-8)
+		require.InDelta(t, 7, *outcomes[1].Result.NewBalance, 1e-8)
+		require.Equal(t, inviter, outcomes[1].Result.AffiliateCreditedInviterID)
+		require.InDelta(t, 3, scalar(t, "SELECT balance FROM users WHERE id=$1", inviter), 1e-8)
+		require.InDelta(t, 3, scalar(t, "SELECT total_consumed_amount FROM user_affiliates WHERE user_id=$1", id), 1e-8)
+		outcomes, err = billing.ApplyBatch(ctx, cmds)
+		require.NoError(t, err)
+		require.False(t, outcomes[0].Result.Applied)
+		require.False(t, outcomes[1].Result.Applied)
+		require.InDelta(t, 7, scalar(t, "SELECT balance FROM users WHERE id=$1", id), 1e-8)
+		require.InDelta(t, 3, scalar(t, "SELECT balance FROM users WHERE id=$1", inviter), 1e-8)
+	})
+
 	t.Run("payment_consumption_grants_and_pending_status_use_valid_SQL", func(t *testing.T) {
 		reset(t)
 		inv := mkuser(t, "sql-inv")

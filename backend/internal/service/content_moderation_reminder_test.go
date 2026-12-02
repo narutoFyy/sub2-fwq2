@@ -89,6 +89,7 @@ func TestContentModerationCheck_ReminderKeywordModes(t *testing.T) {
 						cache.hashes = map[string]struct{}{semantic.Hash(): {}}
 					}
 					svc := NewContentModerationService(&contentModerationTestSettingRepo{values: map[string]string{SettingKeyRiskControlEnabled: "true", SettingKeyContentModerationConfig: string(raw)}}, repo, cache, nil, nil, nil, nil, nil)
+					t.Cleanup(svc.Stop)
 					decision, err := svc.Check(context.Background(), ContentModerationCheckInput{Protocol: protocol, Body: body})
 					require.NoError(t, err)
 					if !tc.wantHit {
@@ -187,6 +188,7 @@ func TestContentModerationCheck_ReminderPolicyPreserved(t *testing.T) {
 			require.NoError(t, err)
 			repo := &contentModerationTestRepo{}
 			svc := NewContentModerationService(&contentModerationTestSettingRepo{values: map[string]string{SettingKeyRiskControlEnabled: "true", SettingKeyContentModerationConfig: string(raw)}}, repo, nil, nil, nil, nil, nil, nil)
+			t.Cleanup(svc.Stop)
 			body := reminderTestBody(t, ContentModerationProtocolAnthropicMessages, []string{"<system-reminder>context</system-reminder>", "今晚打老虎"})
 			decision, err := svc.Check(context.Background(), ContentModerationCheckInput{Protocol: ContentModerationProtocolAnthropicMessages, Body: body})
 			require.NoError(t, err)

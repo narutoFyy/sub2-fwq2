@@ -14,7 +14,7 @@ import (
 	"github.com/dgraph-io/ristretto"
 )
 
-const apiKeyAuthSnapshotVersion = 26 // v26: extra_group_ids / extra_groups (one key bound to several groups); v25: group image_count_billing switch
+const apiKeyAuthSnapshotVersion = 29 // v29: fork extra groups plus upstream ultrafast and privacy projections
 
 type apiKeyAuthCacheConfig struct {
 	l1Size        int
@@ -372,10 +372,11 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 	// 填充 (user, group) RPM override —— snapshot 构建时查一次 DB，后续请求零 DB 往返。
 	if apiKey.GroupID != nil && *apiKey.GroupID > 0 && s.userGroupRateRepo != nil {
 		override, err := s.userGroupRateRepo.GetRPMOverrideByUserAndGroup(ctx, apiKey.UserID, *apiKey.GroupID)
-		if err == nil && override != nil {
+		if err == nil {
 			snapshot.User.UserGroupRPMOverride = override
+			snapshot.User.UserGroupRPMOverrideGroupID = *apiKey.GroupID
 		}
-		// 查询失败或无 override 时留 nil，checkRPM 会回退到 DB 查询
+		// 查询失败时不记录分组，checkRPM 会回退到 DB 查询
 	}
 	snapshot.Group = authGroupSnapshotFromGroup(apiKey.Group)
 	snapshot.ExtraGroupIDs = apiKey.ExtraGroupIDs
@@ -408,22 +409,23 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		RateLimit1d: snapshot.RateLimit1d,
 		RateLimit7d: snapshot.RateLimit7d,
 		User: &User{
-			ID:                         snapshot.User.ID,
-			Status:                     snapshot.User.Status,
-			Role:                       snapshot.User.Role,
-			Balance:                    snapshot.User.Balance,
-			Concurrency:                snapshot.User.Concurrency,
-			AllowedGroups:              snapshot.User.AllowedGroups,
-			Email:                      snapshot.User.Email,
-			Username:                   snapshot.User.Username,
-			BalanceNotifyEnabled:       snapshot.User.BalanceNotifyEnabled,
-			RestrictPublicGroups:       snapshot.User.RestrictPublicGroups,
-			BalanceNotifyThresholdType: snapshot.User.BalanceNotifyThresholdType,
-			BalanceNotifyThreshold:     snapshot.User.BalanceNotifyThreshold,
-			BalanceNotifyExtraEmails:   snapshot.User.BalanceNotifyExtraEmails,
-			TotalRecharged:             snapshot.User.TotalRecharged,
-			RPMLimit:                   snapshot.User.RPMLimit,
-			UserGroupRPMOverride:       snapshot.User.UserGroupRPMOverride,
+			ID:                          snapshot.User.ID,
+			Status:                      snapshot.User.Status,
+			Role:                        snapshot.User.Role,
+			Balance:                     snapshot.User.Balance,
+			Concurrency:                 snapshot.User.Concurrency,
+			AllowedGroups:               snapshot.User.AllowedGroups,
+			Email:                       snapshot.User.Email,
+			Username:                    snapshot.User.Username,
+			BalanceNotifyEnabled:        snapshot.User.BalanceNotifyEnabled,
+			RestrictPublicGroups:        snapshot.User.RestrictPublicGroups,
+			BalanceNotifyThresholdType:  snapshot.User.BalanceNotifyThresholdType,
+			BalanceNotifyThreshold:      snapshot.User.BalanceNotifyThreshold,
+			BalanceNotifyExtraEmails:    snapshot.User.BalanceNotifyExtraEmails,
+			TotalRecharged:              snapshot.User.TotalRecharged,
+			RPMLimit:                    snapshot.User.RPMLimit,
+			UserGroupRPMOverride:        snapshot.User.UserGroupRPMOverride,
+			UserGroupRPMOverrideGroupID: snapshot.User.UserGroupRPMOverrideGroupID,
 		},
 	}
 	apiKey.Group = groupFromAuthGroupSnapshot(snapshot.Group)
@@ -486,6 +488,7 @@ func authGroupSnapshotFromGroup(g *Group) *APIKeyAuthGroupSnapshot {
 		AllowMessagesDispatch:           g.AllowMessagesDispatch,
 		AllowLive:                       g.AllowLive,
 		ForceOpenAIFast:                 g.ForceOpenAIFast,
+		ForceOpenAIUltrafast:            g.ForceOpenAIUltrafast,
 		FreeOpenAIFast:                  g.FreeOpenAIFast,
 		DefaultMappedModel:              g.DefaultMappedModel,
 		MessagesDispatchModelConfig:     g.MessagesDispatchModelConfig,
@@ -502,6 +505,7 @@ func authGroupSnapshotFromGroup(g *Group) *APIKeyAuthGroupSnapshot {
 		ProfitControlEnabled:            g.ProfitControlEnabled,
 		ProfitMinMargin:                 g.ProfitMinMargin,
 		ProfitSafetyBuffer:              g.ProfitSafetyBuffer,
+		RequirePrivacySet:               g.RequirePrivacySet,
 	}
 }
 
@@ -553,6 +557,7 @@ func groupFromAuthGroupSnapshot(sn *APIKeyAuthGroupSnapshot) *Group {
 		AllowMessagesDispatch:           sn.AllowMessagesDispatch,
 		AllowLive:                       sn.AllowLive,
 		ForceOpenAIFast:                 sn.ForceOpenAIFast,
+		ForceOpenAIUltrafast:            sn.ForceOpenAIUltrafast,
 		FreeOpenAIFast:                  sn.FreeOpenAIFast,
 		DefaultMappedModel:              sn.DefaultMappedModel,
 		MessagesDispatchModelConfig:     sn.MessagesDispatchModelConfig,
@@ -569,5 +574,6 @@ func groupFromAuthGroupSnapshot(sn *APIKeyAuthGroupSnapshot) *Group {
 		ProfitControlEnabled:            sn.ProfitControlEnabled,
 		ProfitMinMargin:                 sn.ProfitMinMargin,
 		ProfitSafetyBuffer:              sn.ProfitSafetyBuffer,
+		RequirePrivacySet:               sn.RequirePrivacySet,
 	}
 }

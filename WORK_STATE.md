@@ -1,7 +1,7 @@
 # Official upstream sync and default GPT-6.2 support
 
-Status: active
-Current task: T1
+Status: complete
+Current task: none
 Execution mode: state-main
 Plan topology: linear
 Child agents: none
@@ -20,12 +20,40 @@ Child agents: none
 
 | ID | Status | Work | Verification |
 | --- | --- | --- | --- |
-| T1 | implementing | Snapshot and lock official target | clean checkpoint, exact upstream SHA |
-| T2 | pending | Merge official main; retain fork behavior and migration compatibility | no conflict markers, migration review, compile |
-| T3 | pending | Verify GPT-6.2 import defaults, catalog, scheduling, forwarding, pricing | focused frontend/backend harness and regression tests |
-| T4 | pending | Full regression/build and final delivery review | backend unit/integration where available, frontend critical tests/build, diff review |
+| T1 | done | Snapshot and lock official target | clean checkpoint, exact upstream SHA |
+| T2 | done | Merge official main; retain fork behavior and migration compatibility | no conflict markers, migration review, compile |
+| T3 | done | Verify GPT-6.2 import defaults, catalog, scheduling, forwarding, pricing | focused frontend/backend harness and regression tests |
+| T4 | done | Full regression/build and final delivery review | backend unit/integration where available, frontend critical tests/build, diff review |
 
 ## Execution record
+
+- T4 main_verify -> done: final `go test -tags=unit -json ./...` exited 0: 31,587 test/subtest passes, 46 skips, zero failures; 60 package passes and 51 no-test/skipped packages. Full service suite completed in 282.5s.
+- Final embedded backend rebuild passed; binary reports 0.2.26. Frontend production build and lint passed. All scoped checks complete; no outstanding user decision.
+- Temporary isolated PostgreSQL 55462 and Redis 56462 stopped normally. No task-owned application service left running. No production operations, push, account edits or paid upstream calls.
+- Persistent acceptance and landing checklist: `docs/upstream-sync-20261201.md`. Existing production deployment facts remain unchanged, so knowledge-base project metadata requires no update.
+
+- T4 implementing -> main_verify: repaired capacity-shed rules passed focused regressions; final whole-backend run subsequently passed (see completion record). Repository polish tests passed; embedded backend rebuilt after final cleanup.
+- Final diff review: 312 historical migration SQL files remain byte-identical. No unresolved conflicts or source conflict markers. Official new migration 250 contains a pre-existing trailing blank line; preserve upstream bytes/checksum and allow only that whitespace class during final guard.
+
+- Unified overload handler repair: official model-rule stream tests plus fork overload cooldown tests passed.
+- Projection regression: real PostgreSQL auth lookup preserved extra-group ultrafast/privacy fields; JSON auth-cache roundtrip passed for primary and extra groups.
+- Upgrade fixture passed: checkpoint SQL -> merged SQL applied exactly 5 new migrations, preserved old checksums and a 17.25 balance, retained fork schema, and repeated startup was idempotent.
+- Frontend lint passed. Adjacent CC Switch/model-whitelist selector tests: 65 passed. Go Wire regenerated successfully using versioned tool invocation (plain go generate lacked the tool-only go.sum entry; application dependencies unchanged).
+
+- T4 main_verify -> needs_fix -> implementing: full backend unit suite exposed 3 official capacity-shed model-rule groups failing because stream path called fork default cooldown directly. Stream handling now goes through the unified account error handler: explicit official model-scoped rules first, preserved fork default otherwise. Focused + full service regression required after repair.
+
+- T2 implementing -> main_verify -> done: all 16 conflicted files integrated, core protocol/migration tests and compilation passed; no historical SQL bytes changed.
+- T3 pending -> ready -> implementing -> main_verify -> done: actual Vue import component sends GPT-6.2 Sol/Astra identity whitelist; backend import fixture preserves it and scheduler support; official GPT62 forwarding/effort/pricing/catalog tests pass. Pressure check: showing a dropdown is insufficient; verify persisted imported credentials and outbound identity instead. Existing explicit restrictions remain unchanged.
+- T4 pending -> ready -> implementing. Pressure check: mocks can miss SQL/schema behavior and fork funds; use disposable PostgreSQL 16 and Redis, complete repository integration suite, financial fixtures, and builds. No application or production database used.
+- Frontend critical suite: 620 passed; additional import/default-model suite: 85 passed. Production frontend build passed.
+- Repository integration: passed via Go overlay replacing only Docker dependency startup with isolated local PostgreSQL/Redis; original repository test bodies and merged migrations unchanged. Temporary overlay path recorded in `/tmp/sub2-upstream-verify-path`; log `/tmp/sub2-upstream-integration.log`.
+- Referral/trial/batch-image safety: both PostgreSQL suites passed, including new combined billing expiry/milestone/idempotency case.
+
+- Semantic integration: upstream ApplyBatch would bypass fork trial expiry/referral rewards. Balance-bearing batches now reuse per-command fork accounting within one deduplicated transaction; non-balance batches retain upstream aggregation.
+- Migration review: runner keys by complete filename/checksum, so overlapping numeric prefixes do not collide. All previously committed migration SQL preserved byte-for-byte; new official filenames retained.
+
+- T1 implementing -> main_verify -> done: checkpoint and isolated branch verified. Official target `ce3a27912e00687172ec83e10abd738154bd5593` (fetched at execution).
+- T2 pending -> ready -> implementing. Pressure check: successful textual merge may bypass fork affiliate accounting or drop extra-group security projection. Review semantic conflicts and exercise both old/new paths. Prefer upstream implementations with narrow fork compatibility integration.
 
 - 2026-12-01 T1 pending -> ready -> implementing. Pressure check: snapshot must include all pre-existing work; clean Git plus checkpoint tree is the evidence. Separate branch provides a smaller rollback boundary than editing main.
 

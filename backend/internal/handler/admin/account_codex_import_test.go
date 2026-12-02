@@ -1093,3 +1093,31 @@ func buildCodexImportTestJWT(t *testing.T, exp time.Time, extraClaims map[string
 	}
 	return base64.RawURLEncoding.EncodeToString(headerBytes) + "." + base64.RawURLEncoding.EncodeToString(claimBytes) + "."
 }
+
+func TestImportCodexSessionsGPT62WhitelistSurvivesImportAndScheduling(t *testing.T) {
+	svc := newCodexImportMemoryAdminService(nil)
+	handler := NewAccountHandler(svc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	req := CodexSessionImportRequest{
+		SkipDefaultGroupBind: boolPtr(true),
+		CredentialExtras: map[string]any{"model_mapping": map[string]any{
+			"gpt-6.2-sol": "gpt-6.2-sol", "gpt-6.2-astra": "gpt-6.2-astra", "gpt-6.1-sol": "gpt-6.1-sol",
+		}},
+	}
+	entries := []codexImportEntry{{Index: 1, Value: buildCodexRefreshImportValue(t, "gpt62-workspace", "gpt62-user", "fixture-refresh")}}
+	result, err := handler.importCodexSessions(context.Background(), req, entries)
+	if err != nil || result.Created != 1 || result.Failed != 0 {
+		t.Fatalf("import result = %+v, err = %v", result, err)
+	}
+	account := svc.accounts[0]
+	for _, model := range []string{"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol"} {
+		if !account.IsModelSupported(model) {
+			t.Fatalf("imported account does not support %s", model)
+		}
+		if got := account.GetMappedModel(model); got != model {
+			t.Fatalf("model %s silently mapped to %s", model, got)
+		}
+	}
+	if account.IsModelSupported("gpt-unselected") {
+		t.Fatal("explicit whitelist must remain restrictive")
+	}
+}

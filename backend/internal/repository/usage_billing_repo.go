@@ -12,12 +12,11 @@ import (
 )
 
 type usageBillingRepository struct {
-	entClient *dbent.Client
-	db        *sql.DB
+	db *sql.DB
 }
 
-func NewUsageBillingRepository(entClient *dbent.Client, sqlDB *sql.DB) service.UsageBillingRepository {
-	return &usageBillingRepository{entClient: entClient, db: sqlDB}
+func NewUsageBillingRepository(_ *dbent.Client, sqlDB *sql.DB) service.UsageBillingBatchRepository {
+	return &usageBillingRepository{db: sqlDB}
 }
 
 func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBillingCommand) (_ *service.UsageBillingApplyResult, err error) {
@@ -52,26 +51,7 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 	}
 
 	result := &service.UsageBillingApplyResult{Applied: true}
-	// Expiry, consumption milestones and the charge share the same idempotent
-	// transaction. A failed reward update rolls back both debit and dedup claim.
-	if cmd.UserID > 0 && cmd.BalanceCost > 0 {
-		if err := lockAffiliateRewardScopeTx(ctx, tx, cmd.UserID); err != nil {
-			return nil, err
-		}
-		expired, err := expireUserTrialBonusTx(ctx, tx, cmd.UserID)
-		if err != nil {
-			return nil, err
-		}
-		result.TrialBonusExpiredAmount = expired
-		outcome := &service.AffiliateRewardEvalOutcome{InviteeID: cmd.UserID}
-		if err := recordInviteeConsumptionTx(ctx, tx, cmd.UserID, cmd.BalanceCost, cmd.ClientIP, outcome); err != nil {
-			return nil, err
-		}
-		if outcome.InviterID > 0 && (outcome.Step1Granted > 0 || outcome.Step2Granted > 0 || outcome.TierBonusGranted > 0) {
-			result.AffiliateCreditedInviterID = outcome.InviterID
-		}
-	}
-	if err := r.applyUsageBillingEffects(ctx, tx, cmd, result); err != nil {
+	if err := r.applyClaimedUsageBilling(ctx, tx, cmd, result); err != nil {
 		return nil, err
 	}
 
@@ -81,6 +61,35 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 	tx = nil
 
 	return result, nil
+}
+
+// applyClaimedUsageBilling preserves the fork's affiliate and trial accounting
+// in the same transaction as each charge, including upstream combined batches.
+func (r *usageBillingRepository) applyClaimedUsageBilling(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand, result *service.UsageBillingApplyResult) error {
+	// Expiry, consumption milestones and the charge share the same idempotent
+	// transaction. A failed reward update rolls back both debit and dedup claim.
+	if cmd.UserID > 0 && cmd.BalanceCost > 0 {
+		if err := lockAffiliateRewardScopeTx(ctx, tx, cmd.UserID); err != nil {
+			return err
+		}
+		expired, err := expireUserTrialBonusTx(ctx, tx, cmd.UserID)
+		if err != nil {
+			return err
+		}
+		result.TrialBonusExpiredAmount = expired
+		outcome := &service.AffiliateRewardEvalOutcome{InviteeID: cmd.UserID}
+		if err := recordInviteeConsumptionTx(ctx, tx, cmd.UserID, cmd.BalanceCost, cmd.ClientIP, outcome); err != nil {
+			return err
+		}
+		if outcome.InviterID > 0 && (outcome.Step1Granted > 0 || outcome.Step2Granted > 0 || outcome.TierBonusGranted > 0) {
+			result.AffiliateCreditedInviterID = outcome.InviterID
+		}
+	}
+	if err := r.applyUsageBillingEffects(ctx, tx, cmd, result); err != nil {
+		return err
+	}
+
+	return nil
 }
 
 func (r *usageBillingRepository) claimUsageBillingKey(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand) (bool, error) {
@@ -431,9 +440,9 @@ func userExistsForBilling(ctx context.Context, tx *sql.Tx, userID int64) (bool, 
 	return true, nil
 }
 
-func incrementUsageBillingAPIKeyQuota(ctx context.Context, tx *sql.Tx, apiKeyID int64, amount float64) (bool, error) {
-	var exhausted bool
-	err := tx.QueryRowContext(ctx, `
+// usageBillingAPIKeyQuotaUpdate 累加 Key 已用额度（$1），本次累加从未达额度跨到达到额度时把 active 状态置为额度耗尽。
+// 参数：$1=金额 $2=api_key_id $3=active 状态 $4=额度耗尽状态。
+const usageBillingAPIKeyQuotaUpdate = `
 		UPDATE api_keys
 		SET quota_used = quota_used + $1,
 			status = CASE
@@ -445,7 +454,11 @@ func incrementUsageBillingAPIKeyQuota(ctx context.Context, tx *sql.Tx, apiKeyID 
 				ELSE status
 			END,
 			updated_at = NOW()
-		WHERE id = $2 AND deleted_at IS NULL
+		WHERE id = $2 AND deleted_at IS NULL`
+
+func incrementUsageBillingAPIKeyQuota(ctx context.Context, tx *sql.Tx, apiKeyID int64, amount float64) (bool, error) {
+	var exhausted bool
+	err := tx.QueryRowContext(ctx, usageBillingAPIKeyQuotaUpdate+`
 		RETURNING quota > 0 AND quota_used >= quota AND quota_used - $1 < quota
 	`, amount, apiKeyID, service.StatusAPIKeyActive, service.StatusAPIKeyQuotaExhausted).Scan(&exhausted)
 	if errors.Is(err, sql.ErrNoRows) {
