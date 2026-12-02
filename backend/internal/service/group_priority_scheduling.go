@@ -69,10 +69,10 @@ func (s *SettingService) GetGroupPriorityScheduling(ctx context.Context, groupID
 
 func (s *SettingService) groupPriorityEntry(groupID int64) *groupPriorityCacheEntry {
 	if cached, ok := s.groupPriorityCache.Load(groupID); ok {
-		return cached.(*groupPriorityCacheEntry)
+		return cached.(*groupPriorityCacheEntry) //nolint:errcheck // This cache only stores *groupPriorityCacheEntry.
 	}
 	cached, _ := s.groupPriorityCache.LoadOrStore(groupID, &groupPriorityCacheEntry{})
-	return cached.(*groupPriorityCacheEntry)
+	return cached.(*groupPriorityCacheEntry) //nolint:errcheck // This cache only stores *groupPriorityCacheEntry.
 }
 
 func (s *SettingService) UpdateGroupPriorityScheduling(ctx context.Context, groupID int64, update GroupPrioritySchedulingUpdate) (GroupPriorityScheduling, error) {
