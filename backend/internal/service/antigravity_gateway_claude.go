@@ -64,6 +64,14 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 	if geminiImageGenerationDenied(c, nil, originalModel, mappedModel) {
 		return nil, s.writeClaudeError(c, http.StatusBadRequest, "invalid_request_error", ImageGenerationPermissionMessage())
 	}
+	c.Set("sub2api.claude_account", int64(0))
+	isClaude := strings.HasPrefix(strings.ToLower(mappedModel), "claude")
+	if isClaude {
+		if err := checkNativeClaudePreflight(c, body); err != nil {
+			return nil, err
+		}
+		c.Set("sub2api.claude_account", account.ID)
+	}
 	billingModel := mappedModel
 
 	// 获取 access_token
@@ -106,7 +114,8 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 	action := "streamGenerateContent"
 
 	// 执行带重试的请求
-	result, err := s.antigravityRetryLoop(antigravityRetryLoopParams{
+
+	result, err := s.antigravityRetryLoop(antigravityRetryLoopParams{claude: isClaude,
 		ctx:             ctx,
 		prefix:          prefix,
 		account:         account,
@@ -141,12 +150,21 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 	resp := result.resp
 	defer func() { _ = resp.Body.Close() }()
 
+	classifyRefusal := func(resp *http.Response, respBody []byte) error {
+		if !isClaude {
+			return nil
+		}
+		if info, ok := NotifyAnthropicRefusalOnErrorBody(ctx, c, respBody, account.ID); ok {
+			_ = s.writeMappedClaudeError(c, account, resp.StatusCode, resp.Header.Get("x-request-id"), respBody)
+			return &AnthropicRefusalForwardedError{StatusCode: resp.StatusCode, Category: info.Category}
+		}
+		return nil
+	}
 	if resp.StatusCode >= 400 {
 		respBody := s.readUpstreamErrorBody(resp)
 
-		if info, ok := NotifyAnthropicRefusalOnErrorBody(ctx, c, respBody, account.ID); ok {
-			_ = s.writeMappedClaudeError(c, account, resp.StatusCode, resp.Header.Get("x-request-id"), respBody)
-			return nil, &AnthropicRefusalForwardedError{StatusCode: resp.StatusCode, Category: info.Category}
+		if terminal := classifyRefusal(resp, respBody); terminal != nil {
+			return nil, terminal
 		}
 
 		// 优先检测 thinking block 的 signature 相关错误（400）并重试一次：
@@ -197,7 +215,7 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 				if txErr != nil {
 					continue
 				}
-				retryResult, retryErr := s.antigravityRetryLoop(antigravityRetryLoopParams{
+				retryResult, retryErr := s.antigravityRetryLoop(antigravityRetryLoopParams{claude: isClaude,
 					ctx:             ctx,
 					prefix:          prefix,
 					account:         account,
@@ -243,8 +261,11 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 					break
 				}
 
-				retryBody, _ := io.ReadAll(io.LimitReader(retryResp.Body, 8<<10))
+				retryBody := s.readUpstreamErrorBody(retryResp)
 				_ = retryResp.Body.Close()
+				if terminal := classifyRefusal(retryResp, retryBody); terminal != nil {
+					return nil, terminal
+				}
 				if retryResp.StatusCode == http.StatusTooManyRequests {
 					retryBaseURL := ""
 					if retryResp.Request != nil && retryResp.Request.URL != nil {
@@ -330,7 +351,7 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 
 					retryGeminiBody, txErr := antigravity.TransformClaudeToGeminiWithOptions(&retryClaudeReq, projectID, mappedModel, transformOpts)
 					if txErr == nil {
-						retryResult, retryErr := s.antigravityRetryLoop(antigravityRetryLoopParams{
+						retryResult, retryErr := s.antigravityRetryLoop(antigravityRetryLoopParams{claude: isClaude,
 							ctx:             ctx,
 							prefix:          prefix,
 							account:         account,
@@ -357,6 +378,9 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 							} else {
 								retryBody := s.readUpstreamErrorBody(retryResp)
 								_ = retryResp.Body.Close()
+								if terminal := classifyRefusal(retryResp, retryBody); terminal != nil {
+									return nil, terminal
+								}
 								respBody = retryBody
 								resp = &http.Response{
 									StatusCode: retryResp.StatusCode,

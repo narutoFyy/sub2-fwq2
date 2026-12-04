@@ -775,7 +775,7 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 	if upstreamResponseModelObserverFromContext(c) == nil {
 		beginUpstreamResponseModelObservation(c)
 	}
-	scanner := bufio.NewScanner(resp.Body)
+	scanner := bufio.NewScanner(newAnthropicEventReader(resp.Body, s.antigravitySSEConfig()))
 	maxLineSize := defaultMaxLineSize
 	if s.settingService.cfg != nil && s.settingService.cfg.Gateway.MaxLineSize > 0 {
 		maxLineSize = s.settingService.cfg.Gateway.MaxLineSize
@@ -907,6 +907,13 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 					firstTokenMs = &ms
 				}
 			}
+			if c.GetInt64("sub2api.claude_account") != 0 && antigravity.IsClaudePolicyFinish(extractGeminiFinishReason(parsed)) {
+				if lastWithParts != nil && parsed["usageMetadata"] == nil {
+					parsed["usageMetadata"] = lastWithParts["usageMetadata"]
+				}
+				lastWithParts = nil
+				goto returnResponse
+			}
 
 		case <-intervalCh:
 			lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
@@ -988,6 +995,9 @@ func (s *AntigravityGatewayService) handleClaudeStreamToNonStreaming(c *gin.Cont
 
 		return nil, s.writeClaudeError(c, http.StatusBadGateway, errType, errMsg)
 	}
+	if id := c.GetInt64("sub2api.claude_account"); id != 0 {
+		NotifyAnthropicRefusalOnJSON(c.Request.Context(), c, claudeResp, id)
+	}
 	c.Data(http.StatusOK, "application/json", claudeResp)
 	return streamRes, nil
 }
@@ -1008,7 +1018,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 	processor := antigravity.NewStreamingProcessor(originalModel)
 	var firstTokenMs *int
 	// 使用 Scanner 并限制单行大小，避免 ReadString 无上限导致 OOM
-	scanner := bufio.NewScanner(resp.Body)
+	scanner := bufio.NewScanner(newAnthropicEventReader(resp.Body, s.antigravitySSEConfig()))
 	maxLineSize := defaultMaxLineSize
 	if s.settingService.cfg != nil && s.settingService.cfg.Gateway.MaxLineSize > 0 {
 		maxLineSize = s.settingService.cfg.Gateway.MaxLineSize
@@ -1126,6 +1136,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 				// 上游完成，发送结束事件
 				finalEvents, agUsage := processor.Finish()
 				if len(finalEvents) > 0 {
+					notifyConvertedClaudeEvents(c, finalEvents)
 					cw.Write(finalEvents)
 				} else if !processor.MessageStartSent() && !cw.Disconnected() {
 					// 整个流未收到任何可解析的上游数据（全部 SSE 行均无法被 JSON 解析），
@@ -1162,7 +1173,11 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 					ms := int(time.Since(startTime).Milliseconds())
 					firstTokenMs = &ms
 				}
+				terminal := notifyConvertedClaudeEvents(c, claudeEvents)
 				cw.Write(claudeEvents)
+				if terminal {
+					return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}, nil
+				}
 			}
 
 		case <-intervalCh:
@@ -1227,4 +1242,18 @@ func isImageGenerationModel(model string) bool {
 		modelLower == "gemini-2.5-flash-image" ||
 		modelLower == "gemini-2.5-flash-image-preview" ||
 		strings.HasPrefix(modelLower, "gemini-2.5-flash-image-")
+}
+
+func notifyConvertedClaudeEvents(c *gin.Context, events []byte) bool {
+	if c.GetInt64("sub2api.claude_account") == 0 {
+		return false
+	}
+	for _, line := range strings.Split(string(events), "\n") {
+		if data, ok := extractAnthropicSSEDataLine(line); ok {
+			if _, ok := NotifyAnthropicRefusalOnSSEData(c.Request.Context(), c, data, c.GetInt64("sub2api.claude_account")); ok {
+				return true
+			}
+		}
+	}
+	return false
 }

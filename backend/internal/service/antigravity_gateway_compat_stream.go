@@ -107,6 +107,8 @@ type antigravityCompatScanEvent struct {
 }
 
 type antigravityCompatStreamSession struct {
+	terminalRefusal             bool
+	observe                     func([]byte)
 	processor                   *antigravity.StreamingProcessor
 	adapter                     antigravityCompatStreamAdapter
 	writer                      *antigravityClientWriter
@@ -145,6 +147,9 @@ func (s *antigravityCompatStreamSession) consume(line string) {
 	claudeEvents := s.processor.ProcessLine(strings.TrimRight(line, "\r\n"))
 	if len(claudeEvents) == 0 {
 		return
+	}
+	if s.observe != nil {
+		s.observe(claudeEvents)
 	}
 	s.consumeClaudeEvents(claudeEvents)
 }
@@ -220,6 +225,9 @@ func (s *antigravityCompatStreamSession) consumeClaudeData(eventType, payload st
 	if event.Message != nil {
 		mergeAnthropicUsage(s.usage, event.Message.Usage)
 	}
+	if s.observe != nil && event.Type == "message_delta" && event.Delta != nil && event.Delta.StopReason == "refusal" {
+		s.terminalRefusal = true
+	}
 	s.emitOrBuffer(event)
 }
 
@@ -230,7 +238,7 @@ func (s *antigravityCompatStreamSession) emitOrBuffer(event apicompat.AnthropicS
 	}
 
 	s.pendingEvents = append(s.pendingEvents, event)
-	if !isMeaningfulAntigravityCompatEvent(&event) {
+	if !s.terminalRefusal && !isMeaningfulAntigravityCompatEvent(&event) {
 		return
 	}
 
@@ -343,9 +351,16 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamWithTiming(
 		c.Status(http.StatusOK)
 	}
 	session := newAntigravityCompatStreamSession(originalModel, startTime, adapter, writer)
+	if id := c.GetInt64("sub2api.claude_account"); id != 0 {
+		session.observe = func(events []byte) { notifyConvertedClaudeEvents(c, events) }
+	}
 	session.preContentKeepaliveSent = IsResponseCommitted(c) && c.Writer.Written()
 	session.preContentKeepaliveInterval = interval
-	events, stopScanner, maxLineSize, queueBudget := s.startAntigravityCompatScanner(resp.Body)
+	var streamBody io.Reader = resp.Body
+	if c.GetInt64("sub2api.claude_account") != 0 {
+		streamBody = newAnthropicEventReader(resp.Body, s.antigravitySSEConfig())
+	}
+	events, stopScanner, maxLineSize, queueBudget := s.startAntigravityCompatScanner(streamBody)
 	defer stopScanner()
 
 	timeout := s.antigravityCompatStreamTimeout()
@@ -403,6 +418,9 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamWithTiming(
 			resetAntigravityCompatTimer(timeoutTimer, timeout)
 			s.observeAntigravityGeminiSSELine(c, event.line)
 			session.consume(event.line)
+			if session.terminalRefusal {
+				return session.finish()
+			}
 
 		case <-timeoutCh:
 			if writer.Disconnected() {

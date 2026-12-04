@@ -221,6 +221,7 @@ func (s *AntigravityGatewayService) forwardAntigravityCompat(
 	}
 
 	result, err := s.antigravityRetryLoop(antigravityRetryLoopParams{
+		claude:          strings.HasPrefix(strings.ToLower(call.billingModel), "claude"),
 		ctx:             ctx,
 		prefix:          call.prefix,
 		account:         account,
@@ -273,6 +274,14 @@ func (s *AntigravityGatewayService) prepareAntigravityCompatCall(
 		return nil, s.writeAntigravityCompatError(c, http.StatusBadRequest, "invalid_request_error", ImageGenerationPermissionMessage())
 	}
 
+	c.Set("sub2api.claude_account", int64(0))
+	if strings.HasPrefix(strings.ToLower(mappedModel), "claude") {
+		c.Set("sub2api.claude_account", account.ID)
+		if d := compatRefusalDecision(c, request.claudeBody); d != nil && d.Blocked {
+			s.writeAntigravityCompatError(c, d.StatusCode, d.ErrorCode, d.Message)
+			return nil, &AnthropicRefusalForwardedError{StatusCode: d.StatusCode, Category: d.Category}
+		}
+	}
 	if s.tokenProvider == nil {
 		return nil, s.writeAntigravityCompatError(c, http.StatusBadGateway, "api_error", "Antigravity token provider not configured")
 	}
@@ -503,6 +512,12 @@ func (s *AntigravityGatewayService) handleAntigravityCompatHTTPError(
 	resp *http.Response,
 ) error {
 	body := s.readUpstreamErrorBody(resp)
+	if strings.HasPrefix(strings.ToLower(call.billingModel), "claude") {
+		if info, ok := NotifyAnthropicRefusalOnErrorBody(ctx, c, body, account.ID); ok {
+			s.writeAntigravityCompatError(c, mapUpstreamStatusCode(resp.StatusCode), AnthropicRefusalBlockedErrorCode, sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(body)))
+			return &AnthropicRefusalForwardedError{StatusCode: resp.StatusCode, Category: info.Category}
+		}
+	}
 	s.handleUpstreamErrorAfterRetryLoop(
 		ctx,
 		c,
@@ -621,6 +636,9 @@ func (s *AntigravityGatewayService) handleChatCompletionsNonStreamingFromAntigra
 	if err != nil {
 		return nil, s.mapAntigravityCompatCollectionError(c, err)
 	}
+	if c.GetInt64("sub2api.claude_account") != 0 {
+		NotifyAnthropicRefusalOnJSON(c.Request.Context(), c, claudeResponse, c.GetInt64("sub2api.claude_account"))
+	}
 	var anthropicResponse apicompat.AnthropicResponse
 	if json.Unmarshal(claudeResponse, &anthropicResponse) != nil {
 		return nil, s.writeAntigravityCompatError(c, http.StatusBadGateway, "upstream_error", "Failed to parse upstream response")
@@ -639,6 +657,9 @@ func (s *AntigravityGatewayService) handleResponsesNonStreamingFromAntigravity(
 	claudeResponse, result, err := s.collectClaudeStreamResponse(c, resp, startTime, originalModel)
 	if err != nil {
 		return nil, s.mapAntigravityCompatCollectionError(c, err)
+	}
+	if c.GetInt64("sub2api.claude_account") != 0 {
+		NotifyAnthropicRefusalOnJSON(c.Request.Context(), c, claudeResponse, c.GetInt64("sub2api.claude_account"))
 	}
 	var anthropicResponse apicompat.AnthropicResponse
 	if json.Unmarshal(claudeResponse, &anthropicResponse) != nil {

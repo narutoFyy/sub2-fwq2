@@ -24,7 +24,7 @@ func ExtractContentModerationText(protocol string, body []byte) string {
 }
 
 func ExtractContentModerationInput(protocol string, body []byte) ContentModerationInput {
-	return extractContentModerationInput(protocol, body, true, true)
+	return extractContentModerationInput(protocol, body, true)
 }
 
 // extractContentModerationInputForAPI enriches short follow-up user messages
@@ -46,10 +46,10 @@ func extractContentModerationInputPairForAPI(protocol string, body []byte) (sing
 	if len([]rune(singleTurn.Text)) > shortFollowUpMaxRunes {
 		return singleTurn, apiInput, false
 	}
-	if len(body) == 0 || !gjson.ValidBytes(body) {
+	if len(body) == 0 || !moderationSourceAdmitted(body) || !gjson.ValidBytes(body) {
 		return singleTurn, apiInput, false
 	}
-	collector := moderationTextCollector{filterReminders: true}
+	collector := moderationTextCollector{partLimit: maxKeywordScanBudgetBytes}
 	var userTurns []string
 	switch protocol {
 	case ContentModerationProtocolAnthropicMessages:
@@ -75,18 +75,16 @@ func extractContentModerationInputPairForAPI(protocol string, body []byte) (sing
 	return singleTurn, apiInput, true
 }
 
-// Keyword checks strip client-harness <system-reminder> blocks so normal IDE/agent
-// instructions cannot false-positive on blocked keywords, while keeping full
-// untruncated user text outside those tags.
+// Client-supplied role/content blocks carry no authenticated harness provenance.
+// Keep literal reminders, including their bodies, in the audited input.
 func extractContentModerationKeywordText(protocol string, body []byte) string {
-	return extractContentModerationInput(protocol, body, true, false).Text
+	return extractContentModerationInput(protocol, body, false).Text
 }
 
-// extractContentModerationBoundedKeywordText scans top-level system (with
-// <system-reminder> stripped) and all historical user text blocks within a
+// extractContentModerationBoundedKeywordText scans system and historical user text within a
 // bounded 256 KiB budget, excluding tool_result and assistant/model outputs.
 func extractContentModerationBoundedKeywordText(protocol string, body []byte) string {
-	if len(body) == 0 || !gjson.ValidBytes(body) {
+	if len(body) == 0 || !moderationSourceAdmitted(body) || !gjson.ValidBytes(body) {
 		return ""
 	}
 	if protocol == ContentModerationProtocolTypeSafeSystemOne {
@@ -99,7 +97,7 @@ func extractContentModerationBoundedKeywordText(protocol string, body []byte) st
 		return joined
 	}
 
-	collector := moderationTextCollector{filterReminders: true}
+	collector := moderationTextCollector{partLimit: maxKeywordScanBudgetBytes}
 	var systemParts []string
 	var userTurns []string
 
@@ -134,12 +132,12 @@ func extractContentModerationBoundedKeywordText(protocol string, body []byte) st
 }
 
 type moderationTextCollector struct {
-	filterReminders bool
+	partLimit int
 }
 
-func extractContentModerationInput(protocol string, body []byte, filterReminders bool, truncate bool) ContentModerationInput {
-	collector := moderationTextCollector{filterReminders: filterReminders}
-	if len(body) == 0 || !gjson.ValidBytes(body) {
+func extractContentModerationInput(protocol string, body []byte, truncate bool) ContentModerationInput {
+	collector := moderationTextCollector{partLimit: maxKeywordScanBudgetBytes}
+	if len(body) == 0 || !moderationSourceAdmitted(body) || !gjson.ValidBytes(body) {
 		return ContentModerationInput{}
 	}
 	var parts []string
@@ -236,15 +234,25 @@ func (collector moderationTextCollector) collectSystemOneText(value gjson.Result
 	}
 }
 
+// Iterate views into the admitted source; only the last eligible item is retained.
+func lastModerationItem(items gjson.Result, skipSystem bool) (last gjson.Result) {
+	items.ForEach(func(_, item gjson.Result) bool {
+		if !skipSystem || !strings.EqualFold(strings.TrimSpace(item.Get("role").String()), "system") {
+			last = item
+		}
+		return true
+	})
+	return last
+}
+
 func (collector moderationTextCollector) collectLastRoleMessage(messages gjson.Result, role string, parts *[]string, images *[]string) {
 	if !messages.IsArray() {
 		return
 	}
-	array := messages.Array()
-	if len(array) == 0 {
+	last := lastModerationItem(messages, false)
+	if !last.Exists() {
 		return
 	}
-	last := array[len(array)-1]
 	if strings.ToLower(strings.TrimSpace(last.Get("role").String())) != role {
 		return
 	}
@@ -262,23 +270,13 @@ func (collector moderationTextCollector) collectLastAnthropicUserMessage(message
 	if !messages.IsArray() {
 		return
 	}
-	array := messages.Array()
-	if len(array) == 0 {
-		return
-	}
-	// Anthropic requests may append a system message after the user turn. It
-	// does not represent a new model/tool turn, so retain the latest user
-	// content while continuing to reject assistant/tool-ended loops.
-	lastUser := len(array) - 1
-	for lastUser >= 0 && strings.ToLower(strings.TrimSpace(array[lastUser].Get("role").String())) == "system" {
-		lastUser--
-	}
-	if lastUser < 0 || strings.ToLower(strings.TrimSpace(array[lastUser].Get("role").String())) != "user" {
+	last := lastModerationItem(messages, true)
+	if !strings.EqualFold(strings.TrimSpace(last.Get("role").String()), "user") {
 		return
 	}
 	var candidate []string
 	var candidateImages []string
-	collector.collectAnthropicUserContentValue(array[lastUser].Get("content"), &candidate, &candidateImages)
+	collector.collectAnthropicUserContentValue(last.Get("content"), &candidate, &candidateImages)
 	if normalizeContentModerationText(strings.Join(candidate, "\n")) == "" && len(candidateImages) == 0 {
 		return
 	}
@@ -320,11 +318,10 @@ func (collector moderationTextCollector) collectLastResponsesInput(input gjson.R
 	case input.Type == gjson.String:
 		collector.addModerationText(parts, input.String())
 	case input.IsArray():
-		array := input.Array()
-		if len(array) == 0 {
+		last := lastModerationItem(input, false)
+		if !last.Exists() {
 			return
 		}
-		last := array[len(array)-1]
 		if !collector.isResponsesUserTextItem(last) {
 			return
 		}
@@ -367,11 +364,10 @@ func (collector moderationTextCollector) collectLastGeminiContent(contents gjson
 	if !contents.IsArray() {
 		return
 	}
-	array := contents.Array()
-	if len(array) == 0 {
+	last := lastModerationItem(contents, false)
+	if !last.Exists() {
 		return
 	}
-	last := array[len(array)-1]
 	role := strings.ToLower(strings.TrimSpace(last.Get("role").String()))
 	if role != "" && role != "user" {
 		return
@@ -499,9 +495,8 @@ func limitContentModerationImages(images []string) []string {
 }
 
 func (collector moderationTextCollector) addModerationText(parts *[]string, text string) {
-	if collector.filterReminders {
-		text = stripSystemReminderTags(text)
-	}
+	text = boundedModerationPart(text, collector.partLimit)
+
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return
@@ -531,53 +526,46 @@ func asciiEqualFoldAt(s string, idx int, target string) bool {
 // Unclosed tags are preserved verbatim so attackers cannot hide payloads behind
 // an unclosed <system-reminder>.
 func stripSystemReminderTags(text string) string {
-	if text == "" {
+	if !strings.Contains(text, "<") {
 		return text
 	}
-	var b strings.Builder
-	b.Grow(len(text))
-	var stack []int
-	strippedAny := false
-	needSpace := false
-
+	var out strings.Builder
+	depth, start, last := 0, 0, 0
 	for i := 0; i < len(text); {
-		if text[i] == '<' {
-			if asciiEqualFoldAt(text, i, systemReminderOpenTag) {
-				stack = append(stack, b.Len())
-				b.WriteString(text[i : i+len(systemReminderOpenTag)])
-				i += len(systemReminderOpenTag)
-				continue
+		if text[i] != '<' {
+			i++
+			continue
+		}
+		if asciiEqualFoldAt(text, i, systemReminderOpenTag) {
+			if depth == 0 {
+				start = i
 			}
-			if asciiEqualFoldAt(text, i, systemReminderCloseTag) {
-				if len(stack) > 0 {
-					startLen := stack[len(stack)-1]
-					stack = stack[:len(stack)-1]
-					// Truncate builder back to before the matching open tag.
-					raw := b.String()[:startLen]
-					b.Reset()
-					b.WriteString(raw)
-					strippedAny = true
-					if b.Len() > 0 && raw[len(raw)-1] != ' ' && raw[len(raw)-1] != '\n' && raw[len(raw)-1] != '\t' {
-						needSpace = true
-					}
-					i += len(systemReminderCloseTag)
-					continue
+			depth++
+			i += len(systemReminderOpenTag)
+			continue
+		}
+		if depth > 0 && asciiEqualFoldAt(text, i, systemReminderCloseTag) {
+			depth--
+			i += len(systemReminderCloseTag)
+			if depth == 0 {
+				if out.Len() > 0 && start > last {
+					out.WriteByte(' ')
 				}
+				out.WriteString(text[last:start])
+				last = i
 			}
+			continue
 		}
-		if needSpace && len(stack) == 0 {
-			if text[i] != ' ' && text[i] != '\n' && text[i] != '\t' && text[i] != '\r' {
-				b.WriteByte(' ')
-			}
-			needSpace = false
-		}
-		b.WriteByte(text[i])
 		i++
 	}
-	if !strippedAny && len(stack) == 0 {
+	if last == 0 {
 		return text
 	}
-	return strings.TrimSpace(b.String())
+	if out.Len() > 0 && last < len(text) && !strings.HasSuffix(out.String(), " ") && text[last] != ' ' {
+		out.WriteByte(' ')
+	}
+	out.WriteString(text[last:])
+	return strings.TrimSpace(out.String())
 }
 
 func normalizeContentModerationText(text string) string {
@@ -623,7 +611,7 @@ func (collector moderationTextCollector) collectAllAnthropicUserTurns(messages g
 	if !messages.IsArray() {
 		return nil
 	}
-	var turns []string
+	var turns moderationTurnWindow
 	messages.ForEach(func(_, msg gjson.Result) bool {
 		if strings.ToLower(strings.TrimSpace(msg.Get("role").String())) != "user" {
 			return true
@@ -631,11 +619,11 @@ func (collector moderationTextCollector) collectAllAnthropicUserTurns(messages g
 		var parts []string
 		collector.collectAnthropicUserContentValue(msg.Get("content"), &parts, nil)
 		if joined := normalizeContentModerationText(strings.Join(parts, "\n")); joined != "" {
-			turns = append(turns, joined)
+			turns.add(joined)
 		}
 		return true
 	})
-	return turns
+	return turns.values()
 }
 
 func (collector moderationTextCollector) collectOpenAISystemMessages(messages gjson.Result, parts *[]string) {
@@ -655,7 +643,7 @@ func (collector moderationTextCollector) collectAllRoleUserTurns(messages gjson.
 	if !messages.IsArray() {
 		return nil
 	}
-	var turns []string
+	var turns moderationTurnWindow
 	messages.ForEach(func(_, msg gjson.Result) bool {
 		if strings.ToLower(strings.TrimSpace(msg.Get("role").String())) != role {
 			return true
@@ -663,11 +651,11 @@ func (collector moderationTextCollector) collectAllRoleUserTurns(messages gjson.
 		var parts []string
 		collector.collectContentValue(msg.Get("content"), &parts, nil)
 		if joined := normalizeContentModerationText(strings.Join(parts, "\n")); joined != "" {
-			turns = append(turns, joined)
+			turns.add(joined)
 		}
 		return true
 	})
-	return turns
+	return turns.values()
 }
 
 func (collector moderationTextCollector) collectResponsesSystemItems(input gjson.Result, parts *[]string) {
@@ -698,7 +686,7 @@ func (collector moderationTextCollector) collectAllResponsesUserTurns(input gjso
 		}
 		return nil
 	case input.IsArray():
-		var turns []string
+		var turns moderationTurnWindow
 		input.ForEach(func(_, item gjson.Result) bool {
 			if !collector.isResponsesUserTextItem(item) {
 				return true
@@ -709,11 +697,11 @@ func (collector moderationTextCollector) collectAllResponsesUserTurns(input gjso
 				collector.collectContentValue(item, &parts, nil)
 			}
 			if joined := normalizeContentModerationText(strings.Join(parts, "\n")); joined != "" {
-				turns = append(turns, joined)
+				turns.add(joined)
 			}
 			return true
 		})
-		return turns
+		return turns.values()
 	case input.IsObject():
 		if !collector.isResponsesUserTextItem(input) {
 			return nil
@@ -747,7 +735,7 @@ func (collector moderationTextCollector) collectAllGeminiUserTurns(contents gjso
 	if !contents.IsArray() {
 		return nil
 	}
-	var turns []string
+	var turns moderationTurnWindow
 	contents.ForEach(func(_, item gjson.Result) bool {
 		role := strings.ToLower(strings.TrimSpace(item.Get("role").String()))
 		if role != "" && role != "user" {
@@ -761,11 +749,11 @@ func (collector moderationTextCollector) collectAllGeminiUserTurns(contents gjso
 			})
 		}
 		if joined := normalizeContentModerationText(strings.Join(parts, "\n")); joined != "" {
-			turns = append(turns, joined)
+			turns.add(joined)
 		}
 		return true
 	})
-	return turns
+	return turns.values()
 }
 
 func assembleBoundedKeywordText(systemParts []string, userTurns []string, totalBudgetBytes int, systemBudgetBytes int) string {

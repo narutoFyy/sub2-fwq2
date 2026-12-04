@@ -124,6 +124,9 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		return
 	}
 
+	service.BindCompatRefusalPreflight(c, func(canonical []byte) *service.AnthropicRefusalDecision {
+		return h.anthropicPreflight(c, apiKey, subject.UserID, reqModel, body, canonical)
+	})
 	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIChat, reqModel, body); decision != nil && !decision.AllowNextStage {
 		h.openAISecurityAuditError(c, decision)
 		return
@@ -362,6 +365,14 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 
 		if err != nil {
+			var refusal *service.AnthropicRefusalForwardedError
+			if errors.As(err, &refusal) {
+				if result != nil {
+					submitForwardUsage(result)
+				}
+				return
+			}
+
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
 				if c.Writer.Size() != writerSizeBeforeForward {

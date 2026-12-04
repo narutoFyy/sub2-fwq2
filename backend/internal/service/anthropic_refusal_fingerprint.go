@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"hash"
 	"io"
 	"sort"
@@ -51,11 +52,12 @@ func (b *fpBudget) consumeNode() bool {
 
 // ComputeAnthropicRefusalFingerprints computes FullHash, PrefixHash, and
 // Prefix2Hash in a single bounded pass using json.Decoder with UseNumber
-// (lossless large integers, no double scan). If truncation occurs inside
-// messages, PrefixHash and Prefix2Hash are suppressed to prevent cross-session
-// collisions.
+// (lossless large integers). Exceeding any budget suppresses every digest.
 func ComputeAnthropicRefusalFingerprints(body []byte) AnthropicRefusalFingerprints {
-	if len(body) == 0 || len(body) > maxRefusalFingerprintInputBytes {
+	if len(body) > maxRefusalFingerprintInputBytes {
+		return AnthropicRefusalFingerprints{Truncated: true}
+	}
+	if len(body) == 0 {
 		return AnthropicRefusalFingerprints{}
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
@@ -95,7 +97,10 @@ func ComputeAnthropicRefusalFingerprints(body []byte) AnthropicRefusalFingerprin
 			h := sha256.New()
 			sb := fpBudget{bytes: maxRefusalFingerprintSystemBytes, nodes: maxRefusalFingerprintNodes / 2}
 			if err := hashDecoderValue(dec, h, 0, &sb, fpPathSystem, &sysTruncated); err != nil {
-				return AnthropicRefusalFingerprints{}
+				return fingerprintFailure(err)
+			}
+			if sysTruncated {
+				return AnthropicRefusalFingerprints{Truncated: true}
 			}
 			sysHashBytes = h.Sum(nil)
 		case "messages":
@@ -115,7 +120,7 @@ func ComputeAnthropicRefusalFingerprints(body []byte) AnthropicRefusalFingerprin
 			for dec.More() {
 				mh := sha256.New()
 				if err := hashDecoderValue(dec, mh, 1, &mb, fpPathMessage, &msgTruncated); err != nil {
-					return AnthropicRefusalFingerprints{}
+					return fingerprintFailure(err)
 				}
 				if msgTruncated {
 					break
@@ -136,7 +141,7 @@ func ComputeAnthropicRefusalFingerprints(body []byte) AnthropicRefusalFingerprin
 			}
 		default:
 			if err := skipDecoderValue(dec, 0, &topBudget); err != nil {
-				return AnthropicRefusalFingerprints{}
+				return fingerprintFailure(err)
 			}
 		}
 		if msgTruncated {
@@ -158,7 +163,10 @@ func ComputeAnthropicRefusalFingerprints(body []byte) AnthropicRefusalFingerprin
 		}
 	}
 
-	if len(msgDigests) == 0 && len(sysHashBytes) == 0 {
+	if sysTruncated || msgTruncated {
+		return AnthropicRefusalFingerprints{Truncated: true}
+	}
+	if len(msgDigests) == 0 {
 		return AnthropicRefusalFingerprints{Truncated: sysTruncated || msgTruncated}
 	}
 
@@ -187,8 +195,6 @@ func ComputeAnthropicRefusalFingerprints(body []byte) AnthropicRefusalFingerprin
 		if n >= 3 {
 			out.Prefix2Hash = combine(n - 2)
 		}
-	} else if !msgTruncated && len(sysHashBytes) > 0 {
-		out.FullHash = combine(0)
 	}
 	return out
 }
@@ -362,8 +368,8 @@ func hashDecoderValue(dec *json.Decoder, h hash.Hash, depth int, budget *fpBudge
 }
 
 func skipDecoderValue(dec *json.Decoder, depth int, budget *fpBudget) error {
-	if depth > maxRefusalFingerprintDepth*2 || !budget.consumeNode() {
-		return nil
+	if depth > maxRefusalFingerprintDepth || !budget.consumeNode() {
+		return errFingerprintBudget
 	}
 	tok, err := dec.Token()
 	if err != nil {
@@ -395,4 +401,10 @@ func skipDecoderValue(dec *json.Decoder, depth int, budget *fpBudget) error {
 		return err
 	}
 	return nil
+}
+
+var errFingerprintBudget = errors.New("refusal fingerprint budget exceeded")
+
+func fingerprintFailure(err error) AnthropicRefusalFingerprints {
+	return AnthropicRefusalFingerprints{Truncated: errors.Is(err, errFingerprintBudget)}
 }

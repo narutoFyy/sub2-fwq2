@@ -1091,7 +1091,7 @@
               {{ engineLabel(inputDetailRow.engine_meta.engine) }} · {{ inputDetailRow.engine_meta.model || '-' }} · {{ inputDetailRow.engine_meta.rules_version || '-' }}
               <span v-if="inputDetailRow.engine_meta.skipped_images"> · {{ t('admin.riskControl.skippedImages', { count: inputDetailRow.engine_meta.skipped_images }) }}</span>
             </template>
-            <template v-else>{{ ['cyber_policy', 'image_safety', 'keyword_block', 'hash_block', 'upstream_refusal', 'refusal_block'].includes(inputDetailRow.action) ? '-' : t('admin.riskControl.legacyAuditSource') }}</template>
+            <template v-else>{{ ['cyber_policy', 'image_safety', 'keyword_block', 'hash_block', 'upstream_refusal', 'refusal_block','intermediary_refusal_block','builtin_rule_block','refusal_observed'].includes(inputDetailRow.action) ? '-' : t('admin.riskControl.legacyAuditSource') }}</template>
           </div>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div class="rounded-lg border border-gray-100 bg-gray-50 p-4 dark:border-dark-700 dark:bg-dark-800/70">
@@ -1469,6 +1469,7 @@ const resultOptions = computed<SelectOption[]>(() => [
   { value: '', label: t('admin.riskControl.result.all') },
   { value: 'hit', label: t('admin.riskControl.result.hit') },
   { value: 'blocked', label: t('admin.riskControl.result.blocked') },
+  { value: 'refusal_observed', label: t('admin.riskControl.action.refusalObserved') },
   { value: 'pass', label: t('admin.riskControl.result.pass') },
   { value: 'error', label: t('admin.riskControl.result.error') },
 ])
@@ -1543,7 +1544,7 @@ const hasModerationAuditInput = computed(() => {
   return moderationTestPrompt.value.trim() !== '' || moderationTestImages.value.length > 0
 })
 
-const isFlaggedHashInputValid = computed(() => /^[a-fA-F0-9]{64}$/.test(flaggedHashInput.value.trim()))
+const isFlaggedHashInputValid = computed(() => /^(?:ctx-v2:)?[a-fA-F0-9]{64}$/.test(flaggedHashInput.value.trim()))
 
 const storedApiKeyTestButtonText = computed(() => {
   if (apiKeyTesting.value) return t('admin.riskControl.testingApiKeys')
@@ -2231,6 +2232,9 @@ function modeDescription(mode: ModerationMode): string {
 
 function resultLabel(row: ContentModerationLog): string {
   if (row.action === 'cyber_policy') return t('admin.riskControl.action.cyberPolicy')
+  if (row.action === 'refusal_observed') return t('admin.riskControl.action.refusalObserved')
+  if (row.action === 'intermediary_refusal_block') return t('admin.riskControl.action.intermediaryBlock')
+  if (row.action === 'builtin_rule_block') return t('admin.riskControl.action.builtinRule')
   if (row.action === 'upstream_refusal') return t('admin.riskControl.action.upstreamRefusal')
   if (row.action === 'refusal_block') return t('admin.riskControl.action.refusalBlock')
   if (row.action === 'image_safety') return t('admin.riskControl.action.imageSafety')
@@ -2242,7 +2246,7 @@ function resultLabel(row: ContentModerationLog): string {
 }
 
 function resultBadgeClass(row: ContentModerationLog): string {
-  if (row.action === 'block' || row.action === 'keyword_block' || row.action === 'cyber_policy' || row.action === 'refusal_block') return 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
+  if (row.action === 'block' || row.action === 'keyword_block' || row.action === 'cyber_policy' || ['refusal_block', 'builtin_rule_block', 'intermediary_refusal_block'].includes(row.action)) return 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
   // image_safety and upstream_refusal are policy hits, not audit failures.
   if (row.action === 'image_safety' || row.action === 'upstream_refusal') return 'bg-pink-100 text-pink-700 dark:bg-pink-900/30 dark:text-pink-300'
   if (row.action === 'error' || row.error) return 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'

@@ -533,7 +533,9 @@ func (p *StreamingProcessor) emitFinish(finishReason string) []byte {
 
 	// 确定 stop_reason
 	stopReason := "end_turn"
-	if p.usedTool {
+	if IsClaudePolicyFinish(finishReason) {
+		stopReason = "refusal"
+	} else if p.usedTool {
 		stopReason = "tool_use"
 	} else if finishReason == "MAX_TOKENS" {
 		stopReason = "max_tokens"

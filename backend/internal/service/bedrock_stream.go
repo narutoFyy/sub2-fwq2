@@ -46,6 +46,7 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 
 	usage := &ClaudeUsage{}
 	var firstTokenMs *int
+	sawRefusal := false
 	clientDisconnected := false
 
 	// Bedrock EventStream 使用 application/vnd.amazon.eventstream 二进制格式。
@@ -122,6 +123,9 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
 			}
 			if ev.err != nil {
+				if sawRefusal {
+					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
+				}
 				if clientDisconnected {
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
 				}
@@ -150,7 +154,9 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 			parseSSEUsagePassthrough(string(sseData), usage)
 
 			// 同步检测 Bedrock Anthropic refusal 并先落锁再向客户端写出
-			NotifyAnthropicRefusalOnSSEData(ctx, c, string(sseData), account.ID)
+			if _, ok := NotifyAnthropicRefusalOnSSEData(ctx, c, string(sseData), account.ID); ok {
+				sawRefusal = true
+			}
 
 			// 确定 SSE event type
 			eventType := gjson.GetBytes(sseData, "type").String()
@@ -180,6 +186,9 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
 			}
 			logger.LegacyPrintf("service.gateway", "[Bedrock] Stream data interval timeout: account=%d model=%s interval=%s", account.ID, model, streamInterval)
+			if sawRefusal {
+				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
+			}
 			if s.rateLimitService != nil {
 				s.rateLimitService.HandleStreamTimeout(ctx, account, model)
 			}

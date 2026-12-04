@@ -23,6 +23,7 @@ import (
 
 // antigravityRetryLoopParams 重试循环的参数
 type antigravityRetryLoopParams struct {
+	claude          bool
 	ctx             context.Context
 	prefix          string
 	account         *Account
@@ -257,6 +258,14 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 			}
 
 			retryResp, retryErr := p.httpUpstream.Do(retryReq, p.proxyURL, p.account.ID, p.account.Concurrency)
+			if p.claude && retryErr == nil && retryResp != nil && retryResp.StatusCode >= 400 {
+				b := s.readUpstreamErrorBody(retryResp)
+				_ = retryResp.Body.Close()
+				retryResp.Body = io.NopCloser(bytes.NewReader(b))
+				if _, ok := DetectAnthropicRefusalFromErrorBody(b); ok {
+					return &smartRetryResult{action: smartRetryActionBreakWithResp, resp: retryResp}
+				}
+			}
 			if retryErr == nil && retryResp != nil && retryResp.StatusCode != http.StatusTooManyRequests && retryResp.StatusCode != http.StatusServiceUnavailable {
 				log.Printf("%s status=%d smart_retry_success attempt=%d/%d", p.prefix, retryResp.StatusCode, attempt, maxAttempts)
 				// 重试成功，清除 MODEL_CAPACITY_EXHAUSTED cooldown
@@ -435,6 +444,14 @@ func (s *AntigravityGatewayService) handleSingleAccountRetryInPlace(
 		}
 
 		retryResp, retryErr := p.httpUpstream.Do(retryReq, p.proxyURL, p.account.ID, p.account.Concurrency)
+		if p.claude && retryErr == nil && retryResp != nil && retryResp.StatusCode >= 400 {
+			b := s.readUpstreamErrorBody(retryResp)
+			_ = retryResp.Body.Close()
+			retryResp.Body = io.NopCloser(bytes.NewReader(b))
+			if _, ok := DetectAnthropicRefusalFromErrorBody(b); ok {
+				return &smartRetryResult{action: smartRetryActionBreakWithResp, resp: retryResp}
+			}
+		}
 		if retryErr == nil && retryResp != nil && retryResp.StatusCode != http.StatusTooManyRequests && retryResp.StatusCode != http.StatusServiceUnavailable {
 			logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d single_account_503_retry_success attempt=%d/%d total_waited=%v",
 				p.prefix, retryResp.StatusCode, attempt, antigravitySingleAccountSmartRetryMaxAttempts, totalWaited)
@@ -611,6 +628,12 @@ urlFallbackLoop:
 				respBody := s.readUpstreamErrorBody(resp)
 				_ = resp.Body.Close()
 
+				if p.claude {
+					if _, ok := DetectAnthropicRefusalFromErrorBody(respBody); ok {
+						resp.Body = io.NopCloser(bytes.NewReader(respBody))
+						return &antigravityRetryLoopResult{resp: resp}, nil
+					}
+				}
 				if overagesInjected && shouldMarkCreditsExhausted(resp, respBody, nil) {
 					modelKey := resolveCreditsOveragesModelKey(p.ctx, p.account, "", p.requestedModel)
 					s.handleCreditsRetryFailure(p.ctx, p.prefix, modelKey, p.account, &http.Response{

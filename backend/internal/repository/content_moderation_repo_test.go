@@ -126,3 +126,18 @@ func TestContentModerationRepositoryCountFlaggedByUserSince_ExcludesCyberLogOnly
 	require.Zero(t, count)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestContentModerationHistoryExcludesBuiltinAndIntermediaryForBothBanPolicies(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	repo := NewContentModerationRepository(db)
+	since := time.Now()
+	for _, exclude := range []bool{false, true} {
+		mock.ExpectQuery(regexp.QuoteMeta("AND action NOT IN ('builtin_rule_block','intermediary_refusal_block','refusal_observed') AND NOT (action = 'keyword_block' AND COALESCE(matched_keyword, '') LIKE 'builtin:%')")).WithArgs(int64(9), since, exclude).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+		n, err := repo.CountFlaggedByUserSince(context.Background(), 9, since, exclude)
+		require.NoError(t, err)
+		require.Zero(t, n)
+	}
+	require.NoError(t, mock.ExpectationsWereMet())
+}

@@ -426,7 +426,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	clientDisconnected := false
 	sawTerminalEvent := false
 
-	scanner := bufio.NewScanner(resp.Body)
+	scanner := bufio.NewScanner(newAnthropicEventReader(resp.Body, s.cfg))
 	maxLineSize := defaultMaxLineSize
 	if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
 		maxLineSize = s.cfg.Gateway.MaxLineSize
@@ -513,7 +513,6 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	}
 	inPartialEvent := false
 	sawRefusal := false
-	var pendingDataLines []string
 	clientModel := compositeClientModel(ctx, "")
 
 	for {
@@ -558,7 +557,6 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 			line := ev.line
 			if data, ok := extractAnthropicSSEDataLine(line); ok {
 				trimmed := strings.TrimSpace(data)
-				pendingDataLines = append(pendingDataLines, trimmed)
 				observer.ObserveAnthropic([]byte(trimmed))
 				if account != nil && account.Platform == PlatformAnthropic {
 					if _, ok := NotifyAnthropicRefusalOnSSEData(ctx, c, trimmed, account.ID); ok {
@@ -585,16 +583,6 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				if rewritten, err := sjson.Set(data, "message.model", clientModel); err == nil {
 					line = "data: " + rewritten
 				}
-			}
-
-			if line == "" && len(pendingDataLines) > 0 {
-				if len(pendingDataLines) > 1 && account != nil && account.Platform == PlatformAnthropic {
-					if _, ok := NotifyAnthropicRefusalOnSSEData(ctx, c, strings.Join(pendingDataLines, "\n"), account.ID); ok {
-						sawRefusal = true
-						sawTerminalEvent = true
-					}
-				}
-				pendingDataLines = pendingDataLines[:0]
 			}
 
 			if !clientDisconnected {

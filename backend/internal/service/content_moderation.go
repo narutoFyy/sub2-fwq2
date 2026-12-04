@@ -991,6 +991,15 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 			"configured_models", cfg.ModelFilter.Models)
 		return allow, nil
 	}
+	// Over-budget requests cannot be audited reliably. This is a size rejection,
+	// never a violation, global hash, account fault or automatic ban.
+	if !moderationSourceAdmitted(input.Body) {
+		slog.Warn("content_moderation.input_budget_exceeded", "body_bytes", len(input.Body), "user_id", input.UserID)
+		if cfg.Mode == ContentModerationModePreBlock && !input.riskControlLogOnly {
+			return &ContentModerationDecision{Blocked: true, StatusCode: 413, Action: "input_limit", Message: "Request exceeds moderation input budget"}, nil
+		}
+		return allow, nil
+	}
 	if cfg.Mode == ContentModerationModePreBlock {
 		if cfg.KeywordBlockingMode != ContentModerationKeywordModeAPIOnly {
 			keywordText := extractContentModerationBoundedKeywordText(input.Protocol, input.Body)
@@ -1041,7 +1050,7 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 					"rule_id", rule.ID,
 					"category", rule.Category)
 				scores := map[string]float64{rule.Category: 1.0}
-				log := s.buildLog(input, cfg, ContentModerationActionKeywordBlock, true, rule.Category, 1.0, scores, keywordText, nil, nil, "")
+				log := s.buildLog(input, cfg, ContentModerationActionBuiltinBlock, true, rule.Category, 1.0, scores, keywordText, nil, nil, "")
 				log.MatchedKeyword = rule.ID
 				// Built-in heuristic rules never trigger auto-ban side effects or global hash poisoning.
 				s.enqueueRecord(input, cfg, log, "", false, false)
@@ -1054,7 +1063,7 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 					HighestCategory: rule.Category,
 					HighestScore:    1.0,
 					CategoryScores:  scores,
-					Action:          ContentModerationActionKeywordBlock,
+					Action:          ContentModerationActionBuiltinBlock,
 				}, nil
 			}
 		}
@@ -1069,7 +1078,7 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 			return allow, nil
 		}
 	}
-	_, content, isMultiTurn := extractContentModerationInputPairForAPI(input.Protocol, input.Body)
+	single, content, isMultiTurn := extractContentModerationInputPairForAPI(input.Protocol, input.Body)
 	if content.IsEmpty() {
 		slog.Info("content_moderation.skip_empty_input",
 			"user_id", input.UserID,
@@ -1090,11 +1099,25 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 		"text_runes", len([]rune(content.Text)),
 		"image_count", len(content.Images))
 	hashText := content.Hash()
+	meaningfulSingle := len(single.Images) > 0 || len([]rune(strings.TrimSpace(single.Text))) > 1
 	if isMultiTurn {
 		hashText = "ctx-v2:" + hashText
+	} else if !meaningfulSingle {
+		hashText = ""
 	}
-	if cfg.PreHashCheckEnabled && s.hashCache != nil {
+	if cfg.PreHashCheckEnabled && s.hashCache != nil && hashText != "" {
 		matched, err := s.hashCache.HasFlaggedInputHash(ctx, hashText)
+		if !matched && isMultiTurn && meaningfulSingle {
+			independent := single.Hash()
+			var independentErr error
+			matched, independentErr = s.hashCache.HasFlaggedInputHash(ctx, independent)
+			if matched {
+				hashText = independent
+			}
+			if independentErr != nil {
+				err = independentErr
+			}
+		}
 		if err != nil {
 			slog.Warn("content_moderation.hash_check_failed", "user_id", input.UserID, "endpoint", input.Endpoint, "error", err)
 		}
@@ -1131,7 +1154,7 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 			}, nil
 		}
 	}
-	if !cfg.shouldSample(hashText) {
+	if !cfg.shouldSample(content.Hash()) {
 		if cfg.Mode == ContentModerationModePreBlock {
 			s.recordPreBlockSyncMetric(0, ContentModerationActionAllow)
 		}
@@ -1611,6 +1634,11 @@ func (s *ContentModerationService) UnbanUser(ctx context.Context, userID int64) 
 }
 
 func (s *ContentModerationService) DeleteFlaggedInputHash(ctx context.Context, inputHash string) (*ContentModerationDeleteHashResult, error) {
+	prefix := ""
+	if strings.HasPrefix(inputHash, "ctx-v2:") {
+		prefix = "ctx-v2:"
+		inputHash = strings.TrimPrefix(inputHash, prefix)
+	}
 	inputHash = normalizeContentModerationHash(inputHash)
 	if inputHash == "" {
 		return nil, infraerrors.BadRequest("INVALID_CONTENT_MODERATION_HASH", "风险输入哈希无效")
@@ -1618,6 +1646,7 @@ func (s *ContentModerationService) DeleteFlaggedInputHash(ctx context.Context, i
 	if s == nil || s.hashCache == nil {
 		return nil, infraerrors.InternalServer("CONTENT_MODERATION_HASH_CACHE_UNAVAILABLE", "内容审计哈希缓存不可用")
 	}
+	inputHash = prefix + inputHash
 	deleted, err := s.hashCache.DeleteFlaggedInputHash(ctx, inputHash)
 	if err != nil {
 		return nil, fmt.Errorf("delete content moderation flagged hash: %w", err)
@@ -2193,7 +2222,7 @@ func (s *ContentModerationService) persistContentModerationLog(ctx context.Conte
 	if log.Mode == ContentModerationModeRiskControlLogOnly {
 		recordHash, applySideEffects = false, false
 	}
-	if recordHash && s.hashCache != nil {
+	if recordHash && hashText != "" && s.hashCache != nil {
 		if err := s.hashCache.RecordFlaggedInputHash(ctx, hashText); err != nil {
 			slog.Warn("content_moderation.record_hash_failed", "user_id", contentModerationEmailUserID(log), "endpoint", log.Endpoint, "error", err)
 		}

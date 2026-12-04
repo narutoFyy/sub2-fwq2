@@ -140,7 +140,7 @@ func (u *e2eHTTPUpstream) DoWithTLS(req *http.Request, proxyURL string, accountI
 		`event: message_stop`,
 		`data: {"type":"message_stop"}`,
 		``,
-	}, "\n")
+	}, "\n") + "\n"
 	return &http.Response{
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
@@ -219,7 +219,7 @@ func (c *e2eConcurrencyCache) CleanupExpiredAccountSlots(ctx context.Context, ac
 	return nil
 }
 
-func TestGatewayHandlerMessages_ReproducesDec04PiRefusalAndBlocksRetryAtZeroMs(t *testing.T) {
+func TestGatewayHandlerMessages_Dec04PiRefusalRetryBoundaries(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	groupID := int64(66)
@@ -332,9 +332,10 @@ func TestGatewayHandlerMessages_ReproducesDec04PiRefusalAndBlocksRetryAtZeroMs(t
 	baseMsgs := []map[string]any{
 		{"role": "user", "content": longHistory},
 		{"role": "assistant", "content": "Understood."},
-		{"role": "user", "content": "继续分析这个流程吧"},
+		{"role": "user", "content": "请继续分析这个流程好吗"},
 	}
 
+	require.Len(t, []rune(baseMsgs[2]["content"].(string)), 11)
 	// 1. First request (11-char last user) -> reaches upstream once, receives SSE refusal.
 	rec1, _ := send(193, buildBody(baseMsgs))
 	require.Equal(t, http.StatusOK, rec1.Code)
@@ -348,12 +349,13 @@ func TestGatewayHandlerMessages_ReproducesDec04PiRefusalAndBlocksRetryAtZeroMs(t
 	require.Equal(t, int32(1), upstream.calls.Load())
 	require.Less(t, dExact, 200*time.Millisecond)
 
-	// 2b. Edit last turn (+1 char "1") -> blocked locally with 403.
+	// 2b. Replace the eleven-rune user turn with a single rune.
 	editedMsgs := []map[string]any{
 		{"role": "user", "content": longHistory},
 		{"role": "assistant", "content": "Understood."},
-		{"role": "user", "content": "继续分析这个流程吧1"},
+		{"role": "user", "content": "1"},
 	}
+	require.Len(t, []rune(editedMsgs[2]["content"].(string)), 1)
 	recEdit, dEdit := send(193, buildBody(editedMsgs))
 	require.Equal(t, http.StatusForbidden, recEdit.Code)
 	require.Equal(t, int32(1), upstream.calls.Load())
@@ -361,7 +363,9 @@ func TestGatewayHandlerMessages_ReproducesDec04PiRefusalAndBlocksRetryAtZeroMs(t
 
 	// 2c. Append single 1-char user turn -> blocked locally with 403.
 	appendUserMsgs := append(append([]map[string]any(nil), baseMsgs...), map[string]any{"role": "user", "content": "1"})
-	recAppendUser, _ := send(193, buildBody(appendUserMsgs))
+	require.Len(t, []rune(appendUserMsgs[len(appendUserMsgs)-1]["content"].(string)), 1)
+	recAppendUser, dAppendUser := send(193, buildBody(appendUserMsgs))
+	require.Less(t, dAppendUser, 200*time.Millisecond)
 	require.Equal(t, http.StatusForbidden, recAppendUser.Code)
 	require.Equal(t, int32(1), upstream.calls.Load())
 
@@ -370,7 +374,9 @@ func TestGatewayHandlerMessages_ReproducesDec04PiRefusalAndBlocksRetryAtZeroMs(t
 		map[string]any{"role": "assistant", "content": "I cannot help with that."},
 		map[string]any{"role": "user", "content": "1"},
 	)
-	recAppendTurn, _ := send(193, buildBody(appendTurnMsgs))
+	require.Len(t, []rune(appendTurnMsgs[len(appendTurnMsgs)-1]["content"].(string)), 1)
+	recAppendTurn, dAppendTurn := send(193, buildBody(appendTurnMsgs))
+	require.Less(t, dAppendTurn, 200*time.Millisecond)
 	require.Equal(t, http.StatusForbidden, recAppendTurn.Code)
 	require.Equal(t, int32(1), upstream.calls.Load())
 
@@ -378,7 +384,8 @@ func TestGatewayHandlerMessages_ReproducesDec04PiRefusalAndBlocksRetryAtZeroMs(t
 	newSessionMsgs := []map[string]any{
 		{"role": "user", "content": "Hello, help me write a Go HTTP server."},
 	}
-	recNewSession, _ := send(193, buildBody(newSessionMsgs))
+	recNewSession, dNew := send(193, buildBody(newSessionMsgs))
+	require.Less(t, dNew, 200*time.Millisecond)
 	require.Equal(t, http.StatusOK, recNewSession.Code)
 	require.Equal(t, int32(2), upstream.calls.Load(), "brand-new benign session with same system must be allowed")
 
@@ -386,4 +393,18 @@ func TestGatewayHandlerMessages_ReproducesDec04PiRefusalAndBlocksRetryAtZeroMs(t
 	rec3, _ := send(194, buildBody(editedMsgs))
 	require.Equal(t, http.StatusOK, rec3.Code)
 	require.Equal(t, int32(3), upstream.calls.Load())
+	// Two independent upstream refusals for this key activate cooldown. A fresh
+	// user gets one upstream call on a single-turn request, then local replay protection.
+	cooldown, _ := send(193, buildBody([]map[string]any{{"role": "user", "content": "A new question"}}))
+	require.Equal(t, http.StatusForbidden, cooldown.Code)
+	require.Equal(t, int32(3), upstream.calls.Load())
+	oneTurn := buildBody([]map[string]any{{"role": "user", "content": "Initial question"}})
+	first, _ := send(195, oneTurn)
+	require.Equal(t, http.StatusOK, first.Code)
+	require.Equal(t, int32(4), upstream.calls.Load())
+	retry, d := send(195, oneTurn)
+	require.Equal(t, http.StatusForbidden, retry.Code)
+	require.Less(t, d, 200*time.Millisecond)
+	require.Equal(t, int32(4), upstream.calls.Load())
+
 }

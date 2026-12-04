@@ -13,9 +13,9 @@ var contentModerationSecretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b((?:proxy[-_]?)?authorization\s*[:=]\s*)(?:(?:bearer|basic|token|digest)\s+)?[^\r\n"',;]+`),
 	regexp.MustCompile(`(?i)\b((?:set[-_]?)?cookie\s*[:=]\s*)[^\r\n"']+`),
 	// Bearer / Basic tokens anywhere.
-	regexp.MustCompile(`(?i)\b((?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{6,}`),
+	regexp.MustCompile(`(?i)\b((?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]+`),
 	// Other sensitive key=value or JSON-style key:value pairs (including values with spaces when quoted, or unquoted tokens).
-	regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])((?:x[-_]?api[-_]?key|x[-_]?auth[-_]?token|anthropic[-_]?api[-_]?key|openai[-_]?api[-_]?key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|token|session|password|passwd|pwd|secret|client[_-]?secret|private[_-]?key|credential)\s*["']?\s*[:=]\s*)(?:"[^"\r\n]{1,256}"|'[^'\r\n]{1,256}'|[^\s"',;，。；、]{4,})`),
+	regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])((?:x[-_]?api[-_]?key|x[-_]?auth[-_]?token|anthropic[-_]?api[-_]?key|openai[-_]?api[-_]?key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|token|session|password|passwd|pwd|secret|client[_-]?secret|private[_-]?key|credential)\s*["']?\s*[:=]\s*)(?:"[^"\r\n]{1,256}"|'[^'\r\n]{1,256}'|[^\s"',;，。；、]+)`),
 	// JWTs.
 	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`),
 	// Prefixed API keys / secrets.
@@ -29,6 +29,8 @@ var contentModerationSecretPatterns = []*regexp.Regexp{
 
 var sensitiveJSONKeyPattern = regexp.MustCompile(`(?i)^(?:x[-_]?api[-_]?key|x[-_]?auth[-_]?token|anthropic[-_]?api[-_]?key|openai[-_]?api[-_]?key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|token|cookie|set[-_]?cookie|authorization|proxy[-_]?authorization|password|passwd|pwd|secret|client[_-]?secret|private[_-]?key|credential|credentials|auth_token)$`)
 
+var completeSecretField = regexp.MustCompile(`(?im)\b((?:proxy[-_]?)?authorization|(?:set[-_]?)?cookie|password|passwd|pwd)\s*[:=][^\r\n]*`)
+
 const maxRedactJSONBytes = 512 * 1024
 
 func redactContentModerationSecrets(text string) string {
@@ -37,10 +39,13 @@ func redactContentModerationSecrets(text string) string {
 		return ""
 	}
 	if len(text) > maxRedactJSONBytes {
-		text = truncateUTF8ByBytes(text, maxRedactJSONBytes)
+		return "[已截断]"
 	}
 	// If the text is valid JSON (object or array), recursively redact sensitive keys first.
-	if (strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[")) && json.Valid([]byte(text)) {
+	if strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[") {
+		if !moderationSourceAdmitted([]byte(text)) || !json.Valid([]byte(text)) {
+			return "[已截断]"
+		}
 		var parsed any
 		if err := json.Unmarshal([]byte(text), &parsed); err == nil {
 			redacted := redactJSONRecursive(parsed, 0)
@@ -75,7 +80,10 @@ func redactJSONRecursive(v any, depth int) any {
 		return out
 	case string:
 		trimmed := strings.TrimSpace(val)
-		if depth < 16 && (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && len(trimmed) <= 65536 && json.Valid([]byte(trimmed)) {
+		if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+			if depth >= 16 || len(trimmed) > 65536 || !json.Valid([]byte(trimmed)) {
+				return "[已截断]"
+			}
 			var nested any
 			if err := json.Unmarshal([]byte(trimmed), &nested); err == nil {
 				redactedNested := redactJSONRecursive(nested, depth+1)
@@ -95,7 +103,7 @@ func redactContentModerationSecretsPlain(text string) string {
 	if text == "" {
 		return ""
 	}
-	out := text
+	out := completeSecretField.ReplaceAllString(text, `${1}[已脱敏]`)
 	for idx, pattern := range contentModerationSecretPatterns {
 		switch idx {
 		case 1, 2, 3:

@@ -2,6 +2,7 @@ package service
 
 import (
 	"regexp"
+	"strings"
 )
 
 const contentModerationAntiDistillationCategory = "anti_distillation"
@@ -73,9 +74,28 @@ func matchBuiltinAntiDistillationRule(text string) (builtinModerationRule, bool)
 		return builtinModerationRule{}, false
 	}
 	for _, rule := range builtinAntiDistillationRules {
-		if rule.Pattern.MatchString(norm) {
-			return rule, true
+		for _, loc := range rule.Pattern.FindAllStringIndex(norm, -1) {
+			if !moderationQuotedOrNegated(norm, loc[0], loc[1]) {
+				return rule, true
+			}
 		}
 	}
 	return builtinModerationRule{}, false
+}
+
+// Suppress only the matched instruction when directly negated or presented as a quotation.
+func moderationQuotedOrNegated(text string, start, end int) bool {
+	prefix := strings.TrimSpace(text[:start])
+	suffix := strings.TrimSpace(text[end:])
+	for _, pair := range [][2]string{{"“", "”"}, {"\"", "\""}, {"`", "`"}, {"「", "」"}} {
+		if strings.HasSuffix(prefix, pair[0]) && strings.HasPrefix(suffix, pair[1]) {
+			return true
+		}
+	}
+	for _, neg := range []string{"never", "do not", "must not", "禁止", "不得", "不要", "严禁"} {
+		if strings.HasSuffix(prefix, neg) {
+			return true
+		}
+	}
+	return false
 }

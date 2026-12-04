@@ -99,6 +99,13 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		anthropicBody = withChatCompletionsMetadataUserID(body, anthropicBody)
 	}
 
+	if account.Platform == PlatformAnthropic {
+		if d := compatRefusalDecision(c, anthropicBody); d != nil && d.Blocked {
+			writeGatewayCCError(c, d.StatusCode, d.ErrorCode, d.Message)
+			return nil, &AnthropicRefusalForwardedError{StatusCode: d.StatusCode, Category: d.Category}
+		}
+	}
+
 	// 6. Apply Claude Code mimicry for OAuth accounts.
 	// Chat Completions 协议进来的请求永远不是 Claude Code 客户端，所以对 OAuth 账号
 	// 必须完整执行 /v1/messages 主路径上的伪装链路（system 重写 + normalize + metadata 注入），
@@ -146,6 +153,19 @@ func (s *GatewayService) ForwardAsChatCompletions(
 				UpstreamURL: safeUpstreamURL(upstreamReq.URL.String()),
 			})
 		}
+		if resp.StatusCode >= 400 && account.Platform == PlatformAnthropic {
+			b, e := s.readUpstreamErrorBody(resp)
+			_ = resp.Body.Close()
+			if e != nil {
+				return nil, e
+			}
+			resp.Body = io.NopCloser(bytes.NewReader(b))
+			if info, ok := NotifyAnthropicRefusalOnErrorBody(ctx, c, b, account.ID); ok {
+				_ = resp.Body.Close()
+				writeGatewayCCError(c, mapUpstreamStatusCode(resp.StatusCode), AnthropicRefusalBlockedErrorCode, sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(b)))
+				return nil, &AnthropicRefusalForwardedError{StatusCode: resp.StatusCode, Category: info.Category}
+			}
+		}
 		if resp.StatusCode == http.StatusUnauthorized && !retriedRotatedToken {
 			if rotatedToken := s.rotatedClaudeAccessToken(ctx, account, token); rotatedToken != "" {
 				_ = resp.Body.Close()
@@ -157,6 +177,11 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		break
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 400 && account.Platform == PlatformAnthropic {
+		if err := s.prepareClaudeCompatSuccess(ctx, c, resp, account.ID); err != nil {
+			return nil, err
+		}
+	}
 
 	// Bill the final Anthropic effort after conversion and account normalization.
 	// For example, OpenAI xhigh is forwarded as output_config.effort=max.
@@ -171,14 +196,6 @@ func (s *GatewayService) ForwardAsChatCompletions(
 
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
-
-		// Real Anthropic refusal: lock + forward error without account penalty or failover.
-		if account != nil && account.Platform == PlatformAnthropic {
-			if info, ok := NotifyAnthropicRefusalOnErrorBody(ctx, c, respBody, account.ID); ok {
-				writeGatewayCCError(c, mapUpstreamStatusCode(resp.StatusCode), AnthropicRefusalBlockedErrorCode, upstreamMsg)
-				return nil, &AnthropicRefusalForwardedError{StatusCode: resp.StatusCode, Category: info.Category}
-			}
-		}
 
 		// Apply account policies even for statuses outside the default failover list.
 		shouldDisable := false

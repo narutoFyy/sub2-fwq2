@@ -18,8 +18,11 @@ import (
 )
 
 const (
-	ContentModerationActionUpstreamRefusal = "upstream_refusal"
-	ContentModerationActionRefusalBlock    = "refusal_block"
+	ContentModerationActionRefusalObserved   = "refusal_observed"
+	ContentModerationActionIntermediaryBlock = "intermediary_refusal_block"
+	ContentModerationActionBuiltinBlock      = "builtin_rule_block"
+	ContentModerationActionUpstreamRefusal   = "upstream_refusal"
+	ContentModerationActionRefusalBlock      = "refusal_block"
 
 	AnthropicRefusalBlockedErrorCode = "anthropic_refusal_blocked"
 
@@ -200,7 +203,7 @@ func ExtractAuthoritativeAnthropicSessionID(c *gin.Context, body []byte) string 
 			return sid
 		}
 	}
-	if len(body) > 0 && gjson.ValidBytes(body) {
+	if len(body) > 0 && len(body) <= maxRefusalFingerprintInputBytes && gjson.ValidBytes(body) {
 		res := gjson.GetBytes(body, "metadata.user_id")
 		if res.Type == gjson.String {
 			if parsed := ParseMetadataUserID(res.String()); parsed != nil {
@@ -252,21 +255,21 @@ func refusalScopeGroupID(groupID *int64) int64 {
 	return *groupID
 }
 
-func refusalSessionLockKey(userID int64, groupID *int64, sessionID string) string {
+func refusalSessionLockKey(userID, apiKeyID int64, groupID *int64, sessionID string) string {
 	sum := sha256.Sum256([]byte(sessionID))
-	return fmt.Sprintf("anthropic_refusal:session:u:%d:g:%d:s:%s", userID, refusalScopeGroupID(groupID), hex.EncodeToString(sum[:]))
+	return fmt.Sprintf("anthropic_refusal:session:u:%d:k:%d:g:%d:s:%s", userID, apiKeyID, refusalScopeGroupID(groupID), hex.EncodeToString(sum[:]))
 }
 
-func refusalHistoryLockKey(userID int64, groupID *int64, hash string) string {
-	return fmt.Sprintf("anthropic_refusal:hist:u:%d:g:%d:h:%s", userID, refusalScopeGroupID(groupID), hash)
+func refusalHistoryLockKey(userID, apiKeyID int64, groupID *int64, hash string) string {
+	return fmt.Sprintf("anthropic_refusal:hist:u:%d:k:%d:g:%d:h:%s", userID, apiKeyID, refusalScopeGroupID(groupID), hash)
 }
 
-func refusalBurstCounterKey(userID, apiKeyID int64) string {
-	return fmt.Sprintf("anthropic_refusal:burst:u:%d:k:%d", userID, apiKeyID)
+func refusalBurstCounterKey(userID, apiKeyID int64, groupID *int64) string {
+	return fmt.Sprintf("anthropic_refusal:burst:u:%d:k:%d:g:%d", userID, apiKeyID, refusalScopeGroupID(groupID))
 }
 
-func refusalCooldownLockKey(userID, apiKeyID int64) string {
-	return fmt.Sprintf("anthropic_refusal:cooldown:u:%d:k:%d", userID, apiKeyID)
+func refusalCooldownLockKey(userID, apiKeyID int64, groupID *int64) string {
+	return fmt.Sprintf("anthropic_refusal:cooldown:u:%d:k:%d:g:%d", userID, apiKeyID, refusalScopeGroupID(groupID))
 }
 
 func (s *ContentModerationService) refusalLockStore() RefusalLockCache {
@@ -288,7 +291,7 @@ func (s *ContentModerationService) resolveRefusalPolicyState(ctx context.Context
 		return false, false, false, cfg
 	}
 	if s.settingRepo == nil {
-		return true, true, false, cfg
+		return false, false, false, cfg
 	}
 	snap, err := s.loadRuntimeSnapshot(ctx)
 	if err != nil || snap == nil {
@@ -319,6 +322,11 @@ func (s *ContentModerationService) resolveRefusalPolicyState(ctx context.Context
 
 // CheckAnthropicRefusalLock checks all 3 refusal protection layers BEFORE
 // upstream account selection using a single batch Redis lookup when supported.
+func (s *ContentModerationService) RefusalPolicyActive(ctx context.Context, userID int64, groupID *int64, model string) bool {
+	active, _, _, _ := s.resolveRefusalPolicyState(ctx, userID, groupID, model)
+	return active
+}
+
 func (s *ContentModerationService) CheckAnthropicRefusalLock(ctx context.Context, in AnthropicRefusalCheckInput) *AnthropicRefusalDecision {
 	allow := &AnthropicRefusalDecision{Blocked: false}
 	if s == nil || in.UserID <= 0 {
@@ -339,19 +347,19 @@ func (s *ContentModerationService) CheckAnthropicRefusalLock(ctx context.Context
 	}
 	var candidates []lockCandidate
 	if in.APIKeyID > 0 {
-		candidates = append(candidates, lockCandidate{layer: "burst_cooldown", key: refusalCooldownLockKey(in.UserID, in.APIKeyID)})
+		candidates = append(candidates, lockCandidate{layer: "burst_cooldown", key: refusalCooldownLockKey(in.UserID, in.APIKeyID, in.GroupID)})
 	}
 	if in.AuthoritativeSessionID != "" {
-		candidates = append(candidates, lockCandidate{layer: "authoritative_session", key: refusalSessionLockKey(in.UserID, in.GroupID, in.AuthoritativeSessionID)})
+		candidates = append(candidates, lockCandidate{layer: "authoritative_session", key: refusalSessionLockKey(in.UserID, in.APIKeyID, in.GroupID, in.AuthoritativeSessionID)})
 	}
-	if in.Fingerprints.FullHash != "" {
-		candidates = append(candidates, lockCandidate{layer: "full_fingerprint", key: refusalHistoryLockKey(in.UserID, in.GroupID, in.Fingerprints.FullHash)})
+	if !in.Fingerprints.Truncated && in.Fingerprints.FullHash != "" {
+		candidates = append(candidates, lockCandidate{layer: "full_fingerprint", key: refusalHistoryLockKey(in.UserID, in.APIKeyID, in.GroupID, in.Fingerprints.FullHash)})
 	}
-	if in.Fingerprints.PrefixHash != "" {
-		candidates = append(candidates, lockCandidate{layer: "prefix_fingerprint", key: refusalHistoryLockKey(in.UserID, in.GroupID, in.Fingerprints.PrefixHash)})
+	if !in.Fingerprints.Truncated && in.Fingerprints.PrefixHash != "" {
+		candidates = append(candidates, lockCandidate{layer: "prefix_fingerprint", key: refusalHistoryLockKey(in.UserID, in.APIKeyID, in.GroupID, in.Fingerprints.PrefixHash)})
 	}
-	if in.Fingerprints.Prefix2Hash != "" {
-		candidates = append(candidates, lockCandidate{layer: "prefix_2_fingerprint", key: refusalHistoryLockKey(in.UserID, in.GroupID, in.Fingerprints.Prefix2Hash)})
+	if !in.Fingerprints.Truncated && in.Fingerprints.Prefix2Hash != "" {
+		candidates = append(candidates, lockCandidate{layer: "prefix_2_fingerprint", key: refusalHistoryLockKey(in.UserID, in.APIKeyID, in.GroupID, in.Fingerprints.Prefix2Hash)})
 	}
 	if len(candidates) == 0 {
 		return allow
@@ -412,7 +420,7 @@ func (s *ContentModerationService) CheckAnthropicRefusalLock(ctx context.Context
 
 	// H9: Never parse/redact full request body on local lock hit; build a tiny
 	// structured summary and throttle repeated lock-hit audit logs.
-	if shouldLogRefusalBlockHit(in.UserID, hitKey) {
+	if shouldLogRefusalBlockHit(in.UserID, fmt.Sprintf("%t:%s", logOnly, hitKey)) {
 		summary := fmt.Sprintf("lock_layer=%s | refusal_category=%s | model=%s", hitLayer, hitCategory, strings.TrimSpace(in.Model))
 		checkInput := ContentModerationCheckInput{
 			riskControlLogOnly: logOnly,
@@ -432,6 +440,7 @@ func (s *ContentModerationService) CheckAnthropicRefusalLock(ctx context.Context
 		logEntry.MatchedKeyword = hitLayer
 		if logOnly {
 			logEntry.Mode = ContentModerationModeRiskControlLogOnly
+			logEntry.Action = ContentModerationActionRefusalObserved
 		}
 		s.enqueueRefusalAuditLog(checkInput, cfg, logEntry)
 	}
@@ -483,21 +492,21 @@ func (s *ContentModerationService) HandleUpstreamAnthropicRefusal(
 	if enforce && !logOnly {
 		if store := s.refusalLockStore(); store != nil {
 			if rc.AuthoritativeSessionID != "" {
-				if err := store.SetRefusalLock(lockCtx, refusalSessionLockKey(rc.UserID, rc.GroupID, rc.AuthoritativeSessionID), category, defaultAnthropicRefusalSessionLockTTL); err != nil {
+				if err := store.SetRefusalLock(lockCtx, refusalSessionLockKey(rc.UserID, rc.APIKeyID, rc.GroupID, rc.AuthoritativeSessionID), category, defaultAnthropicRefusalSessionLockTTL); err != nil {
 					slog.Warn("content_moderation.anthropic_refusal_set_session_lock_failed", "user_id", rc.UserID, "error", err)
 				} else {
 					lockLayers = append(lockLayers, "authoritative_session")
 				}
 			}
-			if rc.Fingerprints.FullHash != "" {
-				if err := store.SetRefusalLock(lockCtx, refusalHistoryLockKey(rc.UserID, rc.GroupID, rc.Fingerprints.FullHash), category, defaultAnthropicRefusalFingerprintLockTTL); err != nil {
+			if !rc.Fingerprints.Truncated && rc.Fingerprints.FullHash != "" {
+				if err := store.SetRefusalLock(lockCtx, refusalHistoryLockKey(rc.UserID, rc.APIKeyID, rc.GroupID, rc.Fingerprints.FullHash), category, defaultAnthropicRefusalFingerprintLockTTL); err != nil {
 					slog.Warn("content_moderation.anthropic_refusal_set_full_lock_failed", "user_id", rc.UserID, "error", err)
 				} else {
 					lockLayers = append(lockLayers, "full_fingerprint")
 				}
 			}
-			if rc.Fingerprints.PrefixHash != "" {
-				if err := store.SetRefusalLock(lockCtx, refusalHistoryLockKey(rc.UserID, rc.GroupID, rc.Fingerprints.PrefixHash), category, defaultAnthropicRefusalFingerprintLockTTL); err != nil {
+			if !rc.Fingerprints.Truncated && rc.Fingerprints.PrefixHash != "" {
+				if err := store.SetRefusalLock(lockCtx, refusalHistoryLockKey(rc.UserID, rc.APIKeyID, rc.GroupID, rc.Fingerprints.PrefixHash), category, defaultAnthropicRefusalFingerprintLockTTL); err != nil {
 					slog.Warn("content_moderation.anthropic_refusal_set_prefix_lock_failed", "user_id", rc.UserID, "error", err)
 				} else {
 					lockLayers = append(lockLayers, "prefix_fingerprint")
@@ -506,8 +515,8 @@ func (s *ContentModerationService) HandleUpstreamAnthropicRefusal(
 			// Only real new upstream high-risk refusals increment burst/cooldown;
 			// intermediary local circuit-breaker responses never count toward burst.
 			if !refusal.IsIntermediaryBlock && isHighRiskRefusalCategory(category) && rc.APIKeyID > 0 {
-				burstKey := refusalBurstCounterKey(rc.UserID, rc.APIKeyID)
-				cooldownKey := refusalCooldownLockKey(rc.UserID, rc.APIKeyID)
+				burstKey := refusalBurstCounterKey(rc.UserID, rc.APIKeyID, rc.GroupID)
+				cooldownKey := refusalCooldownLockKey(rc.UserID, rc.APIKeyID, rc.GroupID)
 				if batchStore, ok := store.(RefusalBatchLockCache); ok {
 					_, triggered, err := batchStore.IncrRefusalBurstAndCooldown(
 						lockCtx,
@@ -578,7 +587,7 @@ func (s *ContentModerationService) HandleUpstreamAnthropicRefusal(
 		logEntry.Mode = "post_upstream"
 	}
 	if refusal.IsIntermediaryBlock {
-		// Intermediary local circuit-breaker: record evidence without auto-ban side effects.
+		logEntry.Action = ContentModerationActionIntermediaryBlock
 		s.enqueueRecord(checkInput, cfg, logEntry, "", false, false)
 	} else {
 		s.enqueueRefusalAuditLog(checkInput, cfg, logEntry)
@@ -727,10 +736,10 @@ func DetectAnthropicRefusalFromErrorBody(body []byte) (AnthropicRefusalInfo, boo
 		return AnthropicRefusalInfo{}, false
 	}
 	var payload struct {
-		Type       string `json:"type"`
-		Code       string `json:"code"`
-		StopReason string `json:"stop_reason"`
-		Message    string `json:"message"`
+		Type        string `json:"type"`
+		Code        string `json:"code"`
+		StopReason  string `json:"stop_reason"`
+		Message     string `json:"message"`
 		StopDetails struct {
 			Type        string `json:"type"`
 			Category    string `json:"category"`
@@ -791,7 +800,9 @@ func DetectAnthropicRefusalFromErrorBody(body []byte) (AnthropicRefusalInfo, boo
 		strings.TrimSpace(payload.Error.StopReason) == "refusal" ||
 		errType == "refusal" ||
 		errCode == "refusal"
-	isAnchoredClaudeRefusal := strings.HasPrefix(errMsgLower, "claude refusal (")
+	categoryFromMessage, hasPrefix := strings.CutPrefix(errMsgLower, "claude refusal (")
+	categoryFromMessage, hasSuffix := strings.CutSuffix(categoryFromMessage, ")")
+	isAnchoredClaudeRefusal := hasPrefix && hasSuffix && isHighRiskRefusalCategory(categoryFromMessage)
 
 	if !isStopReasonRefusal && !isAnchoredClaudeRefusal {
 		return AnthropicRefusalInfo{}, false
@@ -829,8 +840,8 @@ func buildAnthropicRefusalSafeExcerpt(body []byte, category, explanation string)
 	if exp := strings.TrimSpace(redactContentModerationSecrets(explanation)); exp != "" {
 		parts = append(parts, "explanation="+trimRunes(exp, 200))
 	}
-	if len(body) > 0 && len(body) <= maxRefusalFingerprintInputBytes && gjson.ValidBytes(body) {
-		collector := moderationTextCollector{filterReminders: true}
+	if len(body) > 0 && moderationSourceAdmitted(body) && gjson.ValidBytes(body) {
+		collector := moderationTextCollector{partLimit: maxKeywordScanBudgetBytes}
 		var sysParts []string
 		collector.collectAnthropicSystem(gjson.GetBytes(body, "system"), &sysParts)
 		if sysText := strings.TrimSpace(redactContentModerationSecrets(strings.Join(sysParts, " "))); sysText != "" {
@@ -849,6 +860,30 @@ func buildAnthropicRefusalSafeExcerpt(body []byte, category, explanation string)
 				}
 			}
 		}
+	} else if len(body) > 0 {
+		parts = append(parts, "body=[已截断]")
 	}
 	return trimRunes(redactContentModerationSecrets(strings.Join(parts, " | ")), maxModerationExcerptRunes*4)
+}
+
+// BindCompatRefusalPreflight installs the authenticated request identity. Only the
+// adapter resolving a Claude upstream invokes it, using its converted history.
+func BindCompatRefusalPreflight(c *gin.Context, check func([]byte) *AnthropicRefusalDecision) {
+	c.Set("sub2api.claude_preflight", check)
+}
+func compatRefusalDecision(c *gin.Context, body []byte) *AnthropicRefusalDecision {
+	if c != nil {
+		if v, ok := c.Get("sub2api.claude_preflight"); ok {
+			return v.(func([]byte) *AnthropicRefusalDecision)(body)
+		}
+	}
+	return nil
+}
+
+func checkNativeClaudePreflight(c *gin.Context, body []byte) error {
+	if d := compatRefusalDecision(c, body); d != nil && d.Blocked {
+		c.JSON(d.StatusCode, gin.H{"type": "error", "error": gin.H{"type": d.ErrorCode, "message": d.Message}})
+		return &AnthropicRefusalForwardedError{StatusCode: d.StatusCode, Category: d.Category}
+	}
+	return nil
 }

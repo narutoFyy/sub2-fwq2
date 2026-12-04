@@ -277,7 +277,9 @@ func (p *NonStreamingProcessor) buildResponse(geminiResp *GeminiResponse, respon
 	}
 
 	stopReason := "end_turn"
-	if p.hasToolCall {
+	if IsClaudePolicyFinish(finishReason) {
+		stopReason = "refusal"
+	} else if p.hasToolCall {
 		stopReason = "tool_use"
 	} else if finishReason == "MAX_TOKENS" {
 		stopReason = "max_tokens"
@@ -394,4 +396,12 @@ func generateAnthropicMsgID() string {
 		b[i] = charset[int(randomBytes[i])%len(charset)]
 	}
 	return "msg_01" + string(b)
+}
+
+func IsClaudePolicyFinish(reason string) bool {
+	switch reason {
+	case "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "REFUSAL":
+		return true
+	}
+	return false
 }

@@ -244,51 +244,14 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	} else if apiKey.Group != nil {
 		preCheckPlatform = apiKey.Group.Platform
 	}
-	if preCheckPlatform != service.PlatformGemini {
-		var groupName string
-		if apiKey.Group != nil {
-			groupName = apiKey.Group.Name
-		}
-		var userEmail string
-		if apiKey.User != nil {
-			userEmail = apiKey.User.Email
-		}
-		refusalSessionID := service.ExtractAuthoritativeAnthropicSessionID(c, body)
-		refusalFingerprints := service.ComputeAnthropicRefusalFingerprints(body)
-		if h.contentModerationService != nil {
-			if refusalDecision := h.contentModerationService.CheckAnthropicRefusalLock(c.Request.Context(), service.AnthropicRefusalCheckInput{
-				RequestID:              contentModerationRequestID(c.Request.Context()),
-				UserID:                 subject.UserID,
-				UserEmail:              userEmail,
-				APIKeyID:               apiKey.ID,
-				APIKeyName:             apiKey.Name,
-				GroupID:                apiKey.GroupID,
-				GroupName:              groupName,
-				Endpoint:               GetInboundEndpoint(c),
-				Model:                  clientRequestedModel(c, reqModel),
-				AuthoritativeSessionID: refusalSessionID,
-				Fingerprints:           refusalFingerprints,
-				Body:                   body,
-			}); refusalDecision != nil && refusalDecision.Blocked {
-				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
-				h.errorResponse(c, refusalDecision.StatusCode, refusalDecision.ErrorCode, refusalDecision.Message)
-				return
-			}
-			service.BindAnthropicRefusalContext(c, &service.AnthropicRefusalContext{
-				Service:                h.contentModerationService,
-				RequestID:              contentModerationRequestID(c.Request.Context()),
-				UserID:                 subject.UserID,
-				UserEmail:              userEmail,
-				APIKeyID:               apiKey.ID,
-				APIKeyName:             apiKey.Name,
-				GroupID:                apiKey.GroupID,
-				GroupName:              groupName,
-				Endpoint:               GetInboundEndpoint(c),
-				Model:                  clientRequestedModel(c, reqModel),
-				AuthoritativeSessionID: refusalSessionID,
-				Fingerprints:           refusalFingerprints,
-				Body:                   body,
-			})
+	if preCheckPlatform == service.PlatformAntigravity || preCheckPlatform == "" {
+		service.BindCompatRefusalPreflight(c, func([]byte) *service.AnthropicRefusalDecision {
+			return h.anthropicPreflight(c, apiKey, subject.UserID, reqModel, body, body)
+		})
+	} else if preCheckPlatform == service.PlatformAnthropic {
+		if d := h.anthropicPreflight(c, apiKey, subject.UserID, reqModel, body, body); d != nil && d.Blocked {
+			h.errorResponse(c, d.StatusCode, d.ErrorCode, d.Message)
+			return
 		}
 	}
 
@@ -2789,4 +2752,27 @@ func (h *GatewayHandler) modelIDsForListingGroup(ctx context.Context, g *service
 		return available
 	}
 	return defaultModelIDsForPlatform(platform)
+}
+
+// Called after protocol conversion for compatibility endpoints and before upstream IO.
+func (h *GatewayHandler) anthropicPreflight(c *gin.Context, key *service.APIKey, userID int64, model string, original, canonical []byte) *service.AnthropicRefusalDecision {
+	ctx := c.Request.Context()
+	model = clientRequestedModel(c, model)
+	if !h.contentModerationService.RefusalPolicyActive(ctx, userID, key.GroupID, model) {
+		return nil
+	}
+	in := service.AnthropicRefusalCheckInput{RequestID: contentModerationRequestID(ctx), UserID: userID, APIKeyID: key.ID, APIKeyName: key.Name, GroupID: key.GroupID, Endpoint: GetInboundEndpoint(c), Model: model, Body: canonical,
+		AuthoritativeSessionID: service.ExtractAuthoritativeAnthropicSessionID(c, original), Fingerprints: service.ComputeAnthropicRefusalFingerprints(canonical)}
+	if key.User != nil {
+		in.UserEmail = key.User.Email
+	}
+	if key.Group != nil {
+		in.GroupName = key.Group.Name
+	}
+	if d := h.contentModerationService.CheckAnthropicRefusalLock(ctx, in); d != nil && d.Blocked {
+		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
+		return d
+	}
+	service.BindAnthropicRefusalContext(c, &service.AnthropicRefusalContext{Service: h.contentModerationService, RequestID: in.RequestID, UserID: userID, UserEmail: in.UserEmail, APIKeyID: key.ID, APIKeyName: key.Name, GroupID: key.GroupID, GroupName: in.GroupName, Endpoint: in.Endpoint, Model: model, AuthoritativeSessionID: in.AuthoritativeSessionID, Fingerprints: in.Fingerprints, Body: canonical})
+	return nil
 }

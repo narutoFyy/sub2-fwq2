@@ -40,6 +40,9 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 		return nil, fmt.Errorf("missing model")
 	}
 	originalModel := claudeReq.Model
+	if err := checkNativeClaudePreflight(c, body); err != nil {
+		return nil, err
+	}
 
 	// 构建上游请求 URL
 	upstreamURL := baseURL + "/v1/messages"
@@ -172,10 +175,9 @@ func (s *AntigravityGatewayService) streamUpstreamResponse(c *gin.Context, resp 
 func (s *AntigravityGatewayService) streamUpstreamResponseWithAccount(c *gin.Context, resp *http.Response, accountID int64, startTime time.Time) *antigravityStreamResult {
 	usage := &ClaudeUsage{}
 	var firstTokenMs *int
-	var pendingDataLines []string
 	sawRefusal := false
 
-	scanner := bufio.NewScanner(resp.Body)
+	scanner := bufio.NewScanner(newAnthropicEventReader(resp.Body, s.settingService.cfg))
 	maxLineSize := defaultMaxLineSize
 	if s.settingService.cfg != nil && s.settingService.cfg.Gateway.MaxLineSize > 0 {
 		maxLineSize = s.settingService.cfg.Gateway.MaxLineSize
@@ -273,18 +275,10 @@ func (s *AntigravityGatewayService) streamUpstreamResponseWithAccount(c *gin.Con
 			line := ev.line
 			if data, ok := extractAnthropicSSEDataLine(line); ok {
 				trimmed := strings.TrimSpace(data)
-				pendingDataLines = append(pendingDataLines, trimmed)
 				upstreamResponseModelObserverFromContext(c).ObserveAnthropic([]byte(trimmed))
 				if _, ok := NotifyAnthropicRefusalOnSSEData(c.Request.Context(), c, trimmed, accountID); ok {
 					sawRefusal = true
 				}
-			} else if strings.TrimSpace(line) == "" && len(pendingDataLines) > 0 {
-				if len(pendingDataLines) > 1 {
-					if _, ok := NotifyAnthropicRefusalOnSSEData(c.Request.Context(), c, strings.Join(pendingDataLines, "\n"), accountID); ok {
-						sawRefusal = true
-					}
-				}
-				pendingDataLines = pendingDataLines[:0]
 			}
 
 			// 记录首 token 时间

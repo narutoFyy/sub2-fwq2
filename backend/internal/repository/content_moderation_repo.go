@@ -212,6 +212,8 @@ WHERE user_id = $1
   AND flagged = TRUE
   AND action <> 'hash_block'
   AND action <> 'refusal_block'
+  AND action NOT IN ('builtin_rule_block','intermediary_refusal_block','refusal_observed')
+  AND NOT (action = 'keyword_block' AND COALESCE(matched_keyword, '') LIKE 'builtin:%')
   AND mode <> 'cyber_log_only'
   AND mode <> 'risk_control_log_only'
   AND ($3::bool IS FALSE OR action <> 'cyber_policy')
@@ -278,12 +280,14 @@ func buildContentModerationLogWhere(filter service.ContentModerationLogFilter) (
 	case "hit", "flagged":
 		where = append(where, "l.flagged = TRUE")
 	case "blocked", "block":
-		where = append(where, "(l.action IN ('block', 'keyword_block', 'hash_block') OR l.action = 'refusal_block')")
+		where = append(where, "(l.action IN ('block', 'keyword_block', 'hash_block') OR l.action IN ('refusal_block','builtin_rule_block','intermediary_refusal_block'))")
+	case "refusal_observed":
+		where = append(where, "l.action = 'refusal_observed'")
 	case "pass", "allow":
-		where = append(where, "l.flagged = FALSE AND l.error = ''")
+		where = append(where, "(l.flagged = FALSE OR l.action = 'refusal_observed') AND l.error = ''")
 	case "error":
 		// image_safety/upstream_refusal/refusal_block are policy hits, not audit failures.
-		where = append(where, "l.error <> '' AND l.action <> 'image_safety' AND l.action NOT IN ('upstream_refusal', 'refusal_block')")
+		where = append(where, "l.error <> '' AND l.action <> 'image_safety' AND l.action NOT IN ('upstream_refusal', 'refusal_block','refusal_observed','intermediary_refusal_block','builtin_rule_block')")
 	}
 	if filter.GroupID != nil {
 		add("l.group_id = $%d", *filter.GroupID)
