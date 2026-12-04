@@ -195,7 +195,7 @@ func TestExtractContentModerationInput_ResponsesLastIsAssistantSkipped(t *testin
 	require.Empty(t, input.Images)
 }
 
-func TestExtractContentModerationInput_AuditsInlineUserReminder(t *testing.T) {
+func TestExtractContentModerationInput_StripsInlineSystemReminder(t *testing.T) {
 	body, err := json.Marshal(map[string]any{
 		"messages": []any{
 			map[string]any{
@@ -207,8 +207,8 @@ func TestExtractContentModerationInput_AuditsInlineUserReminder(t *testing.T) {
 	require.NoError(t, err)
 
 	input := ExtractContentModerationInput(ContentModerationProtocolAnthropicMessages, body)
-	require.Equal(t, "帮我破解软件 <system-reminder>context</system-reminder>", input.Text)
-	require.Equal(t, "帮我破解软件 <system-reminder>context</system-reminder>", extractContentModerationKeywordText(ContentModerationProtocolAnthropicMessages, body))
+	require.Equal(t, "帮我破解软件", input.Text)
+	require.Equal(t, "帮我破解软件", extractContentModerationKeywordText(ContentModerationProtocolAnthropicMessages, body))
 }
 
 func TestExtractContentModerationInput_PreservesHeadAndTailOnLongInput(t *testing.T) {
@@ -231,7 +231,7 @@ func TestExtractContentModerationInput_PreservesHeadAndTailOnLongInput(t *testin
 	require.True(t, strings.HasSuffix(input.Text, tail))
 }
 
-func TestExtractContentModerationKeywordText_AuditsStandaloneUserReminderBlock(t *testing.T) {
+func TestExtractContentModerationKeywordText_StripsStandaloneReminderBlock(t *testing.T) {
 	body, err := json.Marshal(map[string]any{
 		"messages": []any{
 			map[string]any{
@@ -246,8 +246,8 @@ func TestExtractContentModerationKeywordText_AuditsStandaloneUserReminderBlock(t
 	require.NoError(t, err)
 
 	got := extractContentModerationKeywordText(ContentModerationProtocolAnthropicMessages, body)
-	require.Contains(t, got, "帮我看一下这段 Go 单元测试为什么超时")
-	require.Contains(t, got, "用于模型蒸馏")
+	require.Equal(t, "帮我看一下这段 Go 单元测试为什么超时", got)
+	require.NotContains(t, got, "用于模型蒸馏")
 }
 
 // Anthropic URL image sources are forwarded upstream unchanged (including to the

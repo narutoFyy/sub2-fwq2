@@ -49,12 +49,18 @@ type contentModerationKeywordBuildEdge struct {
 // joiners/fillers, variation selectors, folds fullwidth ASCII and ideographic
 // space, collapses whitespace, and lowercases ASCII/Unicode.
 func normalizeModerationKeywordText(text string) string {
+	return normalizeModerationWhitespace(text, false)
+}
+
+// The rule matcher needs line boundaries for same-clause negation; keyword
+// matching still treats every whitespace sequence as a single space.
+func normalizeModerationWhitespace(text string, keepLines bool) string {
 	if text == "" {
 		return ""
 	}
 	var b strings.Builder
 	b.Grow(len(text))
-	lastSpace := true
+	var separator byte
 	for _, r := range text {
 		if isInvisibleModerationRune(r) {
 			continue
@@ -63,13 +69,17 @@ func normalizeModerationKeywordText(text string) string {
 			r -= 0xFEE0
 		}
 		if unicode.IsSpace(r) {
-			if !lastSpace {
-				b.WriteByte(' ')
-				lastSpace = true
+			if keepLines && (r == '\r' || r == '\n') {
+				separator = '\n'
+			} else if separator == 0 {
+				separator = ' '
 			}
 			continue
 		}
-		lastSpace = false
+		if separator != 0 && b.Len() > 0 {
+			b.WriteByte(separator)
+		}
+		separator = 0
 		b.WriteRune(r)
 	}
 	return strings.ToLower(strings.TrimSpace(b.String()))

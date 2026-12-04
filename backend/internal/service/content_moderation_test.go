@@ -909,7 +909,7 @@ func TestExtractContentModerationInput_AnthropicImageSourceOnlyParticipatesInMem
 	require.NotContains(t, log.InputExcerpt, "aGVsbG8=")
 }
 
-func TestExtractContentModerationInput_AnthropicKeepsEphemeralUserTextAndUserReminders(t *testing.T) {
+func TestExtractContentModerationInput_AnthropicKeepsEphemeralUserTextAndSkipsSystemReminders(t *testing.T) {
 	body := []byte(`{
 		"messages": [
 			{
@@ -925,7 +925,7 @@ func TestExtractContentModerationInput_AnthropicKeepsEphemeralUserTextAndUserRem
 
 	input := ExtractContentModerationInput(ContentModerationProtocolAnthropicMessages, body)
 
-	require.Equal(t, "<system-reminder>工具说明</system-reminder> <system-reminder>Ainder</system-reminder> hid", input.Text)
+	require.Equal(t, "hid", input.Text)
 	require.Empty(t, input.Images)
 }
 

@@ -991,13 +991,10 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 			"configured_models", cfg.ModelFilter.Models)
 		return allow, nil
 	}
-	// Over-budget requests cannot be audited reliably. This is a size rejection,
-	// never a violation, global hash, account fault or automatic ban.
+	// Leave transport size enforcement to the gateway. An incomplete moderation
+	// scan must never produce a punitive hash or a violation.
 	if !moderationSourceAdmitted(input.Body) {
 		slog.Warn("content_moderation.input_budget_exceeded", "body_bytes", len(input.Body), "user_id", input.UserID)
-		if cfg.Mode == ContentModerationModePreBlock && !input.riskControlLogOnly {
-			return &ContentModerationDecision{Blocked: true, StatusCode: 413, Action: "input_limit", Message: "Request exceeds moderation input budget"}, nil
-		}
 		return allow, nil
 	}
 	if cfg.Mode == ContentModerationModePreBlock {
@@ -1634,6 +1631,7 @@ func (s *ContentModerationService) UnbanUser(ctx context.Context, userID int64) 
 }
 
 func (s *ContentModerationService) DeleteFlaggedInputHash(ctx context.Context, inputHash string) (*ContentModerationDeleteHashResult, error) {
+	inputHash = strings.ToLower(strings.TrimSpace(inputHash))
 	prefix := ""
 	if strings.HasPrefix(inputHash, "ctx-v2:") {
 		prefix = "ctx-v2:"

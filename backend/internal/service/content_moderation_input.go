@@ -49,7 +49,7 @@ func extractContentModerationInputPairForAPI(protocol string, body []byte) (sing
 	if len(body) == 0 || !moderationSourceAdmitted(body) || !gjson.ValidBytes(body) {
 		return singleTurn, apiInput, false
 	}
-	collector := moderationTextCollector{partLimit: maxKeywordScanBudgetBytes}
+	collector := moderationTextCollector{stripReminders: true, partLimit: maxKeywordScanBudgetBytes}
 	var userTurns []string
 	switch protocol {
 	case ContentModerationProtocolAnthropicMessages:
@@ -75,8 +75,7 @@ func extractContentModerationInputPairForAPI(protocol string, body []byte) (sing
 	return singleTurn, apiInput, true
 }
 
-// Client-supplied role/content blocks carry no authenticated harness provenance.
-// Keep literal reminders, including their bodies, in the audited input.
+// Extract user input independently of the semantic API text limit.
 func extractContentModerationKeywordText(protocol string, body []byte) string {
 	return extractContentModerationInput(protocol, body, false).Text
 }
@@ -90,14 +89,14 @@ func extractContentModerationBoundedKeywordText(protocol string, body []byte) st
 	if protocol == ContentModerationProtocolTypeSafeSystemOne {
 		var parts []string
 		moderationTextCollector{}.collectSystemOneInput(body, &parts)
-		joined := normalizeContentModerationText(strings.Join(parts, "\n"))
+		joined := strings.Join(parts, "\n")
 		if len(joined) > maxKeywordScanBudgetBytes {
 			return truncateUTF8ByBytes(joined, maxKeywordScanBudgetBytes)
 		}
 		return joined
 	}
 
-	collector := moderationTextCollector{partLimit: maxKeywordScanBudgetBytes}
+	collector := moderationTextCollector{stripReminders: true, partLimit: maxKeywordScanBudgetBytes}
 	var systemParts []string
 	var userTurns []string
 
@@ -132,11 +131,12 @@ func extractContentModerationBoundedKeywordText(protocol string, body []byte) st
 }
 
 type moderationTextCollector struct {
-	partLimit int
+	stripReminders bool
+	partLimit      int
 }
 
 func extractContentModerationInput(protocol string, body []byte, truncate bool) ContentModerationInput {
-	collector := moderationTextCollector{partLimit: maxKeywordScanBudgetBytes}
+	collector := moderationTextCollector{stripReminders: true, partLimit: maxKeywordScanBudgetBytes}
 	if len(body) == 0 || !moderationSourceAdmitted(body) || !gjson.ValidBytes(body) {
 		return ContentModerationInput{}
 	}
@@ -495,6 +495,9 @@ func limitContentModerationImages(images []string) []string {
 }
 
 func (collector moderationTextCollector) addModerationText(parts *[]string, text string) {
+	if collector.stripReminders {
+		text = stripSystemReminderTags(text)
+	}
 	text = boundedModerationPart(text, collector.partLimit)
 
 	text = strings.TrimSpace(text)
@@ -618,7 +621,7 @@ func (collector moderationTextCollector) collectAllAnthropicUserTurns(messages g
 		}
 		var parts []string
 		collector.collectAnthropicUserContentValue(msg.Get("content"), &parts, nil)
-		if joined := normalizeContentModerationText(strings.Join(parts, "\n")); joined != "" {
+		if joined := strings.Join(parts, "\n"); joined != "" {
 			turns.add(joined)
 		}
 		return true
@@ -650,7 +653,7 @@ func (collector moderationTextCollector) collectAllRoleUserTurns(messages gjson.
 		}
 		var parts []string
 		collector.collectContentValue(msg.Get("content"), &parts, nil)
-		if joined := normalizeContentModerationText(strings.Join(parts, "\n")); joined != "" {
+		if joined := strings.Join(parts, "\n"); joined != "" {
 			turns.add(joined)
 		}
 		return true
@@ -681,7 +684,7 @@ func (collector moderationTextCollector) collectAllResponsesUserTurns(input gjso
 	case input.Type == gjson.String:
 		var parts []string
 		collector.addModerationText(&parts, input.String())
-		if joined := normalizeContentModerationText(strings.Join(parts, "\n")); joined != "" {
+		if joined := strings.Join(parts, "\n"); joined != "" {
 			return []string{joined}
 		}
 		return nil
@@ -696,7 +699,7 @@ func (collector moderationTextCollector) collectAllResponsesUserTurns(input gjso
 			if item.Get("type").String() == "input_text" || item.Get("text").Exists() {
 				collector.collectContentValue(item, &parts, nil)
 			}
-			if joined := normalizeContentModerationText(strings.Join(parts, "\n")); joined != "" {
+			if joined := strings.Join(parts, "\n"); joined != "" {
 				turns.add(joined)
 			}
 			return true
@@ -711,7 +714,7 @@ func (collector moderationTextCollector) collectAllResponsesUserTurns(input gjso
 		if input.Get("type").String() == "input_text" || input.Get("text").Exists() {
 			collector.collectContentValue(input, &parts, nil)
 		}
-		if joined := normalizeContentModerationText(strings.Join(parts, "\n")); joined != "" {
+		if joined := strings.Join(parts, "\n"); joined != "" {
 			return []string{joined}
 		}
 		return nil
@@ -748,7 +751,7 @@ func (collector moderationTextCollector) collectAllGeminiUserTurns(contents gjso
 				return true
 			})
 		}
-		if joined := normalizeContentModerationText(strings.Join(parts, "\n")); joined != "" {
+		if joined := strings.Join(parts, "\n"); joined != "" {
 			turns.add(joined)
 		}
 		return true
@@ -764,7 +767,7 @@ func assembleBoundedKeywordText(systemParts []string, userTurns []string, totalB
 	remaining := totalBudgetBytes
 
 	if len(systemParts) > 0 && systemBudgetBytes > 0 {
-		sysJoined := normalizeContentModerationText(strings.Join(systemParts, "\n"))
+		sysJoined := strings.Join(systemParts, "\n")
 		if sysJoined != "" {
 			if len(sysJoined) > systemBudgetBytes {
 				sysJoined = truncateUTF8ByBytes(sysJoined, systemBudgetBytes)

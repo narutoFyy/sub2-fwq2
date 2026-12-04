@@ -221,19 +221,20 @@ func TestShortFollowUpBacktrackForOpenAIModeration(t *testing.T) {
 		"messages": [
 			{"role":"user","content":"First turn toxic context"},
 			{"role":"assistant","content":"refusal"},
-			{"role":"user","content":"1"}
+			{"role":"user","content":"<system-reminder>changing context for this turn</system-reminder>1"}
 		]
 	}`)
 	in := extractContentModerationInputForAPI(ContentModerationProtocolAnthropicMessages, body)
 	require.Contains(t, in.Text, "First turn toxic context")
 	require.Contains(t, in.Text, "1")
+	require.NotContains(t, in.Text, "changing context")
 
 	// Agent tool loop still skips OpenAI moderation.
 	toolLoop := []byte(`{
 		"messages": [
 			{"role":"user","content":"check weather"},
 			{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"weather","input":{}}]},
-			{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"sunny"}]}
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"sunny"},{"type":"text","text":"<system-reminder>changing tool context</system-reminder>"}]}
 		]
 	}`)
 	inLoop := extractContentModerationInputForAPI(ContentModerationProtocolAnthropicMessages, toolLoop)
@@ -606,7 +607,7 @@ func TestModerationVersionedHashAdminRoundTrip(t *testing.T) {
 	for _, prefix := range []string{"", "ctx-v2:"} {
 		key := prefix + strings.Repeat("a", 64)
 		require.NoError(t, cache.RecordFlaggedInputHash(ctx, key))
-		res, err := svc.DeleteFlaggedInputHash(ctx, key)
+		res, err := svc.DeleteFlaggedInputHash(ctx, " "+strings.ToUpper(key)+" ")
 		require.NoError(t, err)
 		require.True(t, res.Deleted)
 		require.Equal(t, key, res.InputHash)

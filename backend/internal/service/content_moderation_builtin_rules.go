@@ -3,6 +3,7 @@ package service
 import (
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 const contentModerationAntiDistillationCategory = "anti_distillation"
@@ -69,19 +70,37 @@ func matchBuiltinAntiDistillationRule(text string) (builtinModerationRule, bool)
 	if text == "" {
 		return builtinModerationRule{}, false
 	}
-	norm := normalizeModerationKeywordText(text)
+	// Mask only complete quotations. Keep line boundaries for clause-local
+	// negation, then apply the same normalization as the keyword matcher.
+	if strings.Contains(text, "```") {
+		text = moderationFencedCode.ReplaceAllString(text, ". ")
+	}
+	if strings.Contains(text, "'") {
+		text = moderationSingleQuote.ReplaceAllString(text, "$1. ")
+	}
+	clauses := normalizeModerationWhitespace(text, true)
+	// Preserve the existing ability to match a directive split across lines.
+	norm := strings.ReplaceAll(clauses, "\n", " ")
 	if norm == "" {
 		return builtinModerationRule{}, false
 	}
 	for _, rule := range builtinAntiDistillationRules {
 		for _, loc := range rule.Pattern.FindAllStringIndex(norm, -1) {
-			if !moderationQuotedOrNegated(norm, loc[0], loc[1]) {
+			if !moderationQuotedOrNegated(clauses, loc[0], loc[1]) {
 				return rule, true
 			}
 		}
 	}
 	return builtinModerationRule{}, false
 }
+
+var (
+	moderationFencedCode = regexp.MustCompile("(?s)```.*?```")
+	// An apostrophe inside a word (e.g. don't) cannot open a quotation.
+	moderationSingleQuote     = regexp.MustCompile(`(^|[^\pL\pN_])'[^'\r\n]+'`)
+	moderationDefensivePrefix = regexp.MustCompile(`(?:\b(?:never|do not|must not|don't|don’t|cannot|refuse|prevent|avoid|detect|analyze|analyse)\b|禁止|不得|不要|严禁|防止|拒绝|拦截|检测|避免|分析)`)
+	moderationClauseChange    = regexp.MustCompile(`\b(?:but|then|instead|and)\b|但是|然后|而是|然而`)
+)
 
 // Suppress only the matched instruction when directly negated or presented as a quotation.
 func moderationQuotedOrNegated(text string, start, end int) bool {
@@ -92,10 +111,16 @@ func moderationQuotedOrNegated(text string, start, end int) bool {
 			return true
 		}
 	}
-	for _, neg := range []string{"never", "do not", "must not", "禁止", "不得", "不要", "严禁"} {
-		if strings.HasSuffix(prefix, neg) {
-			return true
-		}
+	// Limit the window before trimming whitespace so it cannot reach a
+	// preceding sentence, turn, or a distant discussion of policy.
+	window := text[max(0, start-24):start]
+	if i := strings.LastIndexAny(window, ".!?;,:。！？；，：\r\n"); i >= 0 {
+		_, width := utf8.DecodeRuneInString(window[i:])
+		window = window[i+width:]
 	}
-	return false
+	boundaries := moderationClauseChange.FindAllStringIndex(window, -1)
+	if len(boundaries) > 0 {
+		window = window[boundaries[len(boundaries)-1][1]:]
+	}
+	return moderationDefensivePrefix.MatchString(window)
 }

@@ -43,7 +43,7 @@ func redactContentModerationSecrets(text string) string {
 	}
 	// If the text is valid JSON (object or array), recursively redact sensitive keys first.
 	if strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[") {
-		if !moderationSourceAdmitted([]byte(text)) || !json.Valid([]byte(text)) {
+		if !moderationSourceWithinLimits([]byte(text), maxRedactJSONBytes, 65536, 48) {
 			return "[已截断]"
 		}
 		var parsed any
@@ -81,7 +81,7 @@ func redactJSONRecursive(v any, depth int) any {
 	case string:
 		trimmed := strings.TrimSpace(val)
 		if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
-			if depth >= 16 || len(trimmed) > 65536 || !json.Valid([]byte(trimmed)) {
+			if depth >= 16 || !moderationSourceWithinLimits([]byte(trimmed), 65536, 65536, 48) {
 				return "[已截断]"
 			}
 			var nested any

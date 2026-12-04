@@ -5,8 +5,11 @@ import "strings"
 // Bound the source before handing any subtree to gjson. Count structural tokens
 // outside strings without allocating a token or recursing on untrusted input.
 func moderationSourceAdmitted(body []byte) bool {
-	const maxSourceBytes = 4 << 20
-	if len(body) > maxSourceBytes {
+	return moderationSourceWithinLimits(body, 32<<20, 512*1024, 128)
+}
+
+func moderationSourceWithinLimits(body []byte, maxBytes, maxNodes, maxDepth int) bool {
+	if len(body) > maxBytes {
 		return false
 	}
 	depth, nodes := 0, 0
@@ -34,7 +37,7 @@ func moderationSourceAdmitted(body []byte) bool {
 		case ',', ':':
 			nodes++
 		}
-		if nodes > 65536 || depth > 48 {
+		if nodes > maxNodes || depth > maxDepth {
 			return false
 		}
 	}

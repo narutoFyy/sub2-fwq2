@@ -143,8 +143,20 @@ func (s *GatewayService) prepareClaudeCompatSuccess(ctx context.Context, c *gin.
 		fmt.Fprintf(&out, "event: %s\ndata: %s\n\n", e.Type, p)
 	}
 	emit(apicompat.AnthropicStreamEvent{Type: "message_start", Message: &msg})
-	for i := range parts {
-		emit(apicompat.AnthropicStreamEvent{Type: "content_block_start", Index: &i, ContentBlock: &parts[i]})
+	for i, block := range parts {
+		var delta *apicompat.AnthropicDelta
+		switch {
+		case block.Type == "text" && block.Text != "":
+			delta = &apicompat.AnthropicDelta{Type: "text_delta", Text: block.Text}
+			block.Text = ""
+		case block.Type == "thinking" && block.Thinking != "":
+			delta = &apicompat.AnthropicDelta{Type: "thinking_delta", Thinking: block.Thinking}
+			block.Thinking = ""
+		}
+		emit(apicompat.AnthropicStreamEvent{Type: "content_block_start", Index: &i, ContentBlock: &block})
+		if delta != nil {
+			emit(apicompat.AnthropicStreamEvent{Type: "content_block_delta", Index: &i, Delta: delta})
+		}
 		emit(apicompat.AnthropicStreamEvent{Type: "content_block_stop", Index: &i})
 	}
 	emit(apicompat.AnthropicStreamEvent{Type: "message_delta", Delta: &apicompat.AnthropicDelta{StopReason: stop}, Usage: &msg.Usage})
