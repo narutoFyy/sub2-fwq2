@@ -286,6 +286,13 @@ func (s *GatewayService) handleBedrockUpstreamErrors(
 		}
 	}
 
+	// Refusal check before any retry, failover, or account penalty.
+	if resp.StatusCode >= 400 {
+		if refusalErr, handled := s.handleAnthropicRefusalErrorIfPresent(ctx, resp, c, account); handled {
+			return nil, refusalErr
+		}
+	}
+
 	// retry exhausted + failover
 	if s.shouldRetryUpstreamError(account, resp.StatusCode) {
 		if s.shouldFailoverUpstreamError(resp.StatusCode) {
@@ -417,6 +424,7 @@ func (s *GatewayService) handleBedrockNonStreamingResponse(
 	if v := resp.Header.Get("x-amzn-requestid"); v != "" {
 		c.Header("x-request-id", v)
 	}
+	NotifyAnthropicRefusalOnJSON(ctx, c, body, account.ID)
 	c.Data(resp.StatusCode, "application/json", body)
 	return usage, nil
 }

@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -26,6 +28,8 @@ const (
 	defaultAnthropicRefusalBurstWindow        = 10 * time.Minute
 	defaultAnthropicRefusalBurstThreshold     = 2
 	defaultAnthropicRefusalCooldownTTL        = 15 * time.Minute
+	refusalBlockLogThrottleWindow             = 10 * time.Second
+	maxRefusalBlockLogThrottleEntries         = 4096
 
 	anthropicRefusalContextGinKey = "sub2api.anthropic_refusal_ctx"
 )
@@ -40,12 +44,20 @@ type RefusalLockCache interface {
 	IncrRefusalBurstWindow(ctx context.Context, key string, window time.Duration) (int64, error)
 }
 
+// RefusalBatchLockCache is an optional extension of RefusalLockCache for
+// single-RTT batch reads and atomic burst+cooldown Lua scripts.
+type RefusalBatchLockCache interface {
+	MGetRefusalLocks(ctx context.Context, keys []string) (map[string]string, error)
+	IncrRefusalBurstAndCooldown(ctx context.Context, burstKey string, window time.Duration, threshold int64, cooldownKey string, cooldownVal string, cooldownTTL time.Duration) (int64, bool, error)
+}
+
 // AnthropicRefusalInfo describes a detected upstream Anthropic refusal.
 type AnthropicRefusalInfo struct {
-	Category    string
-	DetailType  string
-	Explanation string
-	Source      string // "sse", "json", "error_body"
+	Category            string
+	DetailType          string
+	Explanation         string
+	Source              string // "sse", "json", "error_body"
+	IsIntermediaryBlock bool   // true when an intermediary (e.g. yfAPI) already circuit-broke locally
 }
 
 // AnthropicRefusalCheckInput is the pre-flight check input before account selection.
@@ -109,6 +121,35 @@ func (e *AnthropicRefusalForwardedError) Error() string {
 	return fmt.Sprintf("anthropic upstream refusal forwarded (status=%d, category=%s)", e.StatusCode, e.Category)
 }
 
+var refusalBlockLogThrottle = struct {
+	mu      sync.Mutex
+	entries map[string]time.Time
+}{
+	entries: make(map[string]time.Time),
+}
+
+func shouldLogRefusalBlockHit(userID int64, lockKey string) bool {
+	now := time.Now()
+	k := fmt.Sprintf("%d:%s", userID, lockKey)
+	refusalBlockLogThrottle.mu.Lock()
+	defer refusalBlockLogThrottle.mu.Unlock()
+	if exp, ok := refusalBlockLogThrottle.entries[k]; ok && now.Before(exp) {
+		return false
+	}
+	if len(refusalBlockLogThrottle.entries) >= maxRefusalBlockLogThrottleEntries {
+		for ek, exp := range refusalBlockLogThrottle.entries {
+			if now.After(exp) {
+				delete(refusalBlockLogThrottle.entries, ek)
+			}
+		}
+		if len(refusalBlockLogThrottle.entries) >= maxRefusalBlockLogThrottleEntries {
+			refusalBlockLogThrottle.entries = make(map[string]time.Time)
+		}
+	}
+	refusalBlockLogThrottle.entries[k] = now.Add(refusalBlockLogThrottleWindow)
+	return true
+}
+
 func BindAnthropicRefusalContext(c *gin.Context, rc *AnthropicRefusalContext) {
 	if c == nil || rc == nil {
 		return
@@ -150,8 +191,9 @@ func AnthropicRefusalContextFromContext(ctx context.Context) *AnthropicRefusalCo
 }
 
 // ExtractAuthoritativeAnthropicSessionID returns only an explicit, authoritative
-// session identifier (X-Claude-Code-Session-Id header or non-empty metadata.user_id).
-// Fuzzy session hashes are never treated as authoritative session IDs.
+// session identifier: X-Claude-Code-Session-Id header or a valid parsed
+// metadata.user_id with a non-empty SessionID (via ParseMetadataUserID).
+// Plain user identifiers without session_id and fuzzy hashes are never used.
 func ExtractAuthoritativeAnthropicSessionID(c *gin.Context, body []byte) string {
 	if c != nil {
 		if sid := strings.TrimSpace(c.GetHeader("X-Claude-Code-Session-Id")); sid != "" {
@@ -159,15 +201,43 @@ func ExtractAuthoritativeAnthropicSessionID(c *gin.Context, body []byte) string 
 		}
 	}
 	if len(body) > 0 && gjson.ValidBytes(body) {
-		if uid := strings.TrimSpace(gjson.GetBytes(body, "metadata.user_id").String()); uid != "" {
-			return uid
+		res := gjson.GetBytes(body, "metadata.user_id")
+		if res.Type == gjson.String {
+			if parsed := ParseMetadataUserID(res.String()); parsed != nil {
+				if sid := strings.TrimSpace(parsed.SessionID); sid != "" {
+					return sid
+				}
+			}
 		}
 	}
 	return ""
 }
 
-func isHighRiskRefusalCategory(category string) bool {
+// normalizeRefusalCategory enforces a strict allowlist enum so untrusted
+// upstream strings never enter Redis keys, logs, or 64-char DB columns.
+func normalizeRefusalCategory(category string) string {
 	switch strings.ToLower(strings.TrimSpace(category)) {
+	case "":
+		return "refusal"
+	case "reasoning_extraction":
+		return "reasoning_extraction"
+	case "cyber":
+		return "cyber"
+	case "bio":
+		return "bio"
+	case "frontier_llm":
+		return "frontier_llm"
+	case "general_harms":
+		return "general_harms"
+	case "refusal":
+		return "refusal"
+	default:
+		return "other"
+	}
+}
+
+func isHighRiskRefusalCategory(category string) bool {
+	switch normalizeRefusalCategory(category) {
 	case "reasoning_extraction", "cyber", "bio", "frontier_llm", "general_harms":
 		return true
 	default:
@@ -175,17 +245,20 @@ func isHighRiskRefusalCategory(category string) bool {
 	}
 }
 
-func refusalSessionLockKey(userID int64, sessionID string) string {
+func refusalScopeGroupID(groupID *int64) int64 {
+	if groupID == nil || *groupID <= 0 {
+		return 0
+	}
+	return *groupID
+}
+
+func refusalSessionLockKey(userID int64, groupID *int64, sessionID string) string {
 	sum := sha256.Sum256([]byte(sessionID))
-	return fmt.Sprintf("anthropic_refusal:session:u:%d:s:%s", userID, hex.EncodeToString(sum[:]))
+	return fmt.Sprintf("anthropic_refusal:session:u:%d:g:%d:s:%s", userID, refusalScopeGroupID(groupID), hex.EncodeToString(sum[:]))
 }
 
-func refusalFullHashLockKey(userID int64, fullHash string) string {
-	return fmt.Sprintf("anthropic_refusal:full:u:%d:h:%s", userID, fullHash)
-}
-
-func refusalPrefixHashLockKey(userID int64, prefixHash string) string {
-	return fmt.Sprintf("anthropic_refusal:prefix:u:%d:h:%s", userID, prefixHash)
+func refusalHistoryLockKey(userID int64, groupID *int64, hash string) string {
+	return fmt.Sprintf("anthropic_refusal:hist:u:%d:g:%d:h:%s", userID, refusalScopeGroupID(groupID), hash)
 }
 
 func refusalBurstCounterKey(userID, apiKeyID int64) string {
@@ -206,33 +279,58 @@ func (s *ContentModerationService) refusalLockStore() RefusalLockCache {
 	return nil
 }
 
+// resolveRefusalPolicyState loads the runtime snapshot, falling back to the
+// last valid cached snapshot on transient errors so allowlisted users are never
+// dropped and config scope is respected.
+func (s *ContentModerationService) resolveRefusalPolicyState(ctx context.Context, userID int64, groupID *int64, model string) (active bool, enforce bool, logOnly bool, cfg *ContentModerationConfig) {
+	cfg = defaultContentModerationConfig()
+	if s == nil {
+		return false, false, false, cfg
+	}
+	if s.settingRepo == nil {
+		return true, true, false, cfg
+	}
+	snap, err := s.loadRuntimeSnapshot(ctx)
+	if err != nil || snap == nil {
+		snap = s.runtimeSnapshot.Load()
+		if snap == nil {
+			// Cold-start config load failed: fail-open (never risk false-blocking allowlisted users).
+			return false, false, false, cfg
+		}
+	}
+	if !snap.riskControlEnabled {
+		return false, false, false, snap.config
+	}
+	if snap.config != nil {
+		cfg = snap.config
+	}
+	if !cfg.Enabled || cfg.Mode == ContentModerationModeOff {
+		return false, false, false, cfg
+	}
+	if !cfg.includesGroup(groupID) || !cfg.includesModel(model) {
+		return false, false, false, cfg
+	}
+	_, allowlisted := snap.allowlistedUsers[userID]
+	if allowlisted || cfg.Mode == ContentModerationModeObserve {
+		return true, false, true, cfg
+	}
+	return true, cfg.Mode == ContentModerationModePreBlock, false, cfg
+}
+
 // CheckAnthropicRefusalLock checks all 3 refusal protection layers BEFORE
-// upstream account selection.
+// upstream account selection using a single batch Redis lookup when supported.
 func (s *ContentModerationService) CheckAnthropicRefusalLock(ctx context.Context, in AnthropicRefusalCheckInput) *AnthropicRefusalDecision {
 	allow := &AnthropicRefusalDecision{Blocked: false}
 	if s == nil || in.UserID <= 0 {
 		return allow
 	}
+	active, enforce, logOnly, cfg := s.resolveRefusalPolicyState(ctx, in.UserID, in.GroupID, in.Model)
+	if !active {
+		return allow
+	}
 	store := s.refusalLockStore()
 	if store == nil {
 		return allow
-	}
-
-	var cfg *ContentModerationConfig
-	riskControlEnabled := true
-	logOnly := false
-	if s.settingRepo != nil {
-		if snap, err := s.loadRuntimeSnapshot(ctx); err == nil && snap != nil {
-			riskControlEnabled = snap.riskControlEnabled
-			cfg = snap.config
-			_, logOnly = snap.allowlistedUsers[in.UserID]
-		}
-	}
-	if !riskControlEnabled {
-		return allow
-	}
-	if cfg == nil {
-		cfg = defaultContentModerationConfig()
 	}
 
 	type lockCandidate struct {
@@ -244,33 +342,60 @@ func (s *ContentModerationService) CheckAnthropicRefusalLock(ctx context.Context
 		candidates = append(candidates, lockCandidate{layer: "burst_cooldown", key: refusalCooldownLockKey(in.UserID, in.APIKeyID)})
 	}
 	if in.AuthoritativeSessionID != "" {
-		candidates = append(candidates, lockCandidate{layer: "authoritative_session", key: refusalSessionLockKey(in.UserID, in.AuthoritativeSessionID)})
+		candidates = append(candidates, lockCandidate{layer: "authoritative_session", key: refusalSessionLockKey(in.UserID, in.GroupID, in.AuthoritativeSessionID)})
 	}
 	if in.Fingerprints.FullHash != "" {
-		candidates = append(candidates, lockCandidate{layer: "full_fingerprint", key: refusalFullHashLockKey(in.UserID, in.Fingerprints.FullHash)})
+		candidates = append(candidates, lockCandidate{layer: "full_fingerprint", key: refusalHistoryLockKey(in.UserID, in.GroupID, in.Fingerprints.FullHash)})
 	}
 	if in.Fingerprints.PrefixHash != "" {
-		candidates = append(candidates, lockCandidate{layer: "prefix_fingerprint", key: refusalPrefixHashLockKey(in.UserID, in.Fingerprints.PrefixHash)})
+		candidates = append(candidates, lockCandidate{layer: "prefix_fingerprint", key: refusalHistoryLockKey(in.UserID, in.GroupID, in.Fingerprints.PrefixHash)})
+	}
+	if in.Fingerprints.Prefix2Hash != "" {
+		candidates = append(candidates, lockCandidate{layer: "prefix_2_fingerprint", key: refusalHistoryLockKey(in.UserID, in.GroupID, in.Fingerprints.Prefix2Hash)})
+	}
+	if len(candidates) == 0 {
+		return allow
 	}
 
-	var hitLayer, hitCategory string
-	for _, cand := range candidates {
-		val, found, err := store.GetRefusalLock(ctx, cand.key)
+	var hitLayer, hitKey, hitCategory string
+	if batchStore, ok := store.(RefusalBatchLockCache); ok {
+		keys := make([]string, len(candidates))
+		for i, c := range candidates {
+			keys[i] = c.key
+		}
+		vals, err := batchStore.MGetRefusalLocks(ctx, keys)
 		if err != nil {
-			slog.Warn("content_moderation.anthropic_refusal_lock_read_failed",
+			slog.Warn("content_moderation.anthropic_refusal_lock_mget_failed",
 				"user_id", in.UserID,
 				"api_key_id", in.APIKeyID,
-				"lock_layer", cand.layer,
 				"error", err)
-			continue
+			return allow
 		}
-		if found {
-			hitLayer = cand.layer
-			hitCategory = strings.TrimSpace(val)
-			if hitCategory == "" {
-				hitCategory = "refusal"
+		for _, c := range candidates {
+			if val, found := vals[c.key]; found {
+				hitLayer = c.layer
+				hitKey = c.key
+				hitCategory = normalizeRefusalCategory(val)
+				break
 			}
-			break
+		}
+	} else {
+		for _, c := range candidates {
+			val, found, err := store.GetRefusalLock(ctx, c.key)
+			if err != nil {
+				slog.Warn("content_moderation.anthropic_refusal_lock_read_failed",
+					"user_id", in.UserID,
+					"api_key_id", in.APIKeyID,
+					"lock_layer", c.layer,
+					"error", err)
+				continue
+			}
+			if found {
+				hitLayer = c.layer
+				hitKey = c.key
+				hitCategory = normalizeRefusalCategory(val)
+				break
+			}
 		}
 	}
 	if hitLayer == "" {
@@ -285,29 +410,33 @@ func (s *ContentModerationService) CheckAnthropicRefusalLock(ctx context.Context
 		"lock_layer", hitLayer,
 		"log_only", logOnly)
 
-	excerpt := buildAnthropicRefusalSafeExcerpt(in.Body, hitCategory, "blocked by "+hitLayer)
-	checkInput := ContentModerationCheckInput{
-		riskControlLogOnly: logOnly,
-		RequestID:          in.RequestID,
-		UserID:             in.UserID,
-		UserEmail:          in.UserEmail,
-		APIKeyID:           in.APIKeyID,
-		APIKeyName:         in.APIKeyName,
-		GroupID:            cloneInt64Ptr(in.GroupID),
-		GroupName:          in.GroupName,
-		Endpoint:           in.Endpoint,
-		Provider:           PlatformAnthropic,
-		Model:              in.Model,
-		Protocol:           ContentModerationProtocolAnthropicMessages,
-		Body:               in.Body,
+	// H9: Never parse/redact full request body on local lock hit; build a tiny
+	// structured summary and throttle repeated lock-hit audit logs.
+	if shouldLogRefusalBlockHit(in.UserID, hitKey) {
+		summary := fmt.Sprintf("lock_layer=%s | refusal_category=%s | model=%s", hitLayer, hitCategory, strings.TrimSpace(in.Model))
+		checkInput := ContentModerationCheckInput{
+			riskControlLogOnly: logOnly,
+			RequestID:          in.RequestID,
+			UserID:             in.UserID,
+			UserEmail:          in.UserEmail,
+			APIKeyID:           in.APIKeyID,
+			APIKeyName:         in.APIKeyName,
+			GroupID:            cloneInt64Ptr(in.GroupID),
+			GroupName:          in.GroupName,
+			Endpoint:           in.Endpoint,
+			Provider:           PlatformAnthropic,
+			Model:              in.Model,
+			Protocol:           ContentModerationProtocolAnthropicMessages,
+		}
+		logEntry := s.buildLog(checkInput, cfg, ContentModerationActionRefusalBlock, true, hitCategory, 1.0, map[string]float64{hitCategory: 1.0}, summary, nil, nil, "")
+		logEntry.MatchedKeyword = hitLayer
+		if logOnly {
+			logEntry.Mode = ContentModerationModeRiskControlLogOnly
+		}
+		s.enqueueRefusalAuditLog(checkInput, cfg, logEntry)
 	}
-	logEntry := s.buildLog(checkInput, cfg, ContentModerationActionRefusalBlock, true, hitCategory, 1.0, map[string]float64{hitCategory: 1.0}, excerpt, nil, nil, "lock_layer="+hitLayer)
-	if logOnly {
-		logEntry.Mode = ContentModerationModeRiskControlLogOnly
-	}
-	s.enqueueRefusalAuditLog(checkInput, cfg, logEntry)
 
-	if logOnly {
+	if logOnly || !enforce {
 		return allow
 	}
 
@@ -341,66 +470,69 @@ func (s *ContentModerationService) HandleUpstreamAnthropicRefusal(
 		return
 	}
 
-	category := strings.TrimSpace(refusal.Category)
-	if category == "" {
-		category = "refusal"
-	}
-
-	var cfg *ContentModerationConfig
-	riskControlEnabled := true
-	logOnly := false
-	if s.settingRepo != nil {
-		if snap, err := s.loadRuntimeSnapshot(ctx); err == nil && snap != nil {
-			riskControlEnabled = snap.riskControlEnabled
-			cfg = snap.config
-			_, logOnly = snap.allowlistedUsers[rc.UserID]
-		}
-	}
-	if !riskControlEnabled {
+	category := normalizeRefusalCategory(refusal.Category)
+	active, enforce, logOnly, cfg := s.resolveRefusalPolicyState(ctx, rc.UserID, rc.GroupID, rc.Model)
+	if !active {
 		return
 	}
-	if cfg == nil {
-		cfg = defaultContentModerationConfig()
-	}
 
-	// Use a bounded background context if the request ctx is already close to
-	// cancellation so Redis lock writes never fail due to client disconnect.
 	lockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 
 	var lockLayers []string
-	if !logOnly {
+	if enforce && !logOnly {
 		if store := s.refusalLockStore(); store != nil {
 			if rc.AuthoritativeSessionID != "" {
-				if err := store.SetRefusalLock(lockCtx, refusalSessionLockKey(rc.UserID, rc.AuthoritativeSessionID), category, defaultAnthropicRefusalSessionLockTTL); err != nil {
+				if err := store.SetRefusalLock(lockCtx, refusalSessionLockKey(rc.UserID, rc.GroupID, rc.AuthoritativeSessionID), category, defaultAnthropicRefusalSessionLockTTL); err != nil {
 					slog.Warn("content_moderation.anthropic_refusal_set_session_lock_failed", "user_id", rc.UserID, "error", err)
 				} else {
 					lockLayers = append(lockLayers, "authoritative_session")
 				}
 			}
 			if rc.Fingerprints.FullHash != "" {
-				if err := store.SetRefusalLock(lockCtx, refusalFullHashLockKey(rc.UserID, rc.Fingerprints.FullHash), category, defaultAnthropicRefusalFingerprintLockTTL); err != nil {
+				if err := store.SetRefusalLock(lockCtx, refusalHistoryLockKey(rc.UserID, rc.GroupID, rc.Fingerprints.FullHash), category, defaultAnthropicRefusalFingerprintLockTTL); err != nil {
 					slog.Warn("content_moderation.anthropic_refusal_set_full_lock_failed", "user_id", rc.UserID, "error", err)
 				} else {
 					lockLayers = append(lockLayers, "full_fingerprint")
 				}
 			}
 			if rc.Fingerprints.PrefixHash != "" {
-				if err := store.SetRefusalLock(lockCtx, refusalPrefixHashLockKey(rc.UserID, rc.Fingerprints.PrefixHash), category, defaultAnthropicRefusalFingerprintLockTTL); err != nil {
+				if err := store.SetRefusalLock(lockCtx, refusalHistoryLockKey(rc.UserID, rc.GroupID, rc.Fingerprints.PrefixHash), category, defaultAnthropicRefusalFingerprintLockTTL); err != nil {
 					slog.Warn("content_moderation.anthropic_refusal_set_prefix_lock_failed", "user_id", rc.UserID, "error", err)
 				} else {
 					lockLayers = append(lockLayers, "prefix_fingerprint")
 				}
 			}
-			if isHighRiskRefusalCategory(category) && rc.APIKeyID > 0 {
-				count, err := store.IncrRefusalBurstWindow(lockCtx, refusalBurstCounterKey(rc.UserID, rc.APIKeyID), defaultAnthropicRefusalBurstWindow)
-				if err != nil {
-					slog.Warn("content_moderation.anthropic_refusal_burst_incr_failed", "user_id", rc.UserID, "api_key_id", rc.APIKeyID, "error", err)
-				} else if count >= defaultAnthropicRefusalBurstThreshold {
-					if err := store.SetRefusalLock(lockCtx, refusalCooldownLockKey(rc.UserID, rc.APIKeyID), category, defaultAnthropicRefusalCooldownTTL); err != nil {
-						slog.Warn("content_moderation.anthropic_refusal_set_cooldown_failed", "user_id", rc.UserID, "api_key_id", rc.APIKeyID, "error", err)
-					} else {
+			// Only real new upstream high-risk refusals increment burst/cooldown;
+			// intermediary local circuit-breaker responses never count toward burst.
+			if !refusal.IsIntermediaryBlock && isHighRiskRefusalCategory(category) && rc.APIKeyID > 0 {
+				burstKey := refusalBurstCounterKey(rc.UserID, rc.APIKeyID)
+				cooldownKey := refusalCooldownLockKey(rc.UserID, rc.APIKeyID)
+				if batchStore, ok := store.(RefusalBatchLockCache); ok {
+					_, triggered, err := batchStore.IncrRefusalBurstAndCooldown(
+						lockCtx,
+						burstKey,
+						defaultAnthropicRefusalBurstWindow,
+						defaultAnthropicRefusalBurstThreshold,
+						cooldownKey,
+						category,
+						defaultAnthropicRefusalCooldownTTL,
+					)
+					if err != nil {
+						slog.Warn("content_moderation.anthropic_refusal_burst_lua_failed", "user_id", rc.UserID, "api_key_id", rc.APIKeyID, "error", err)
+					} else if triggered {
 						lockLayers = append(lockLayers, "burst_cooldown")
+					}
+				} else {
+					count, err := store.IncrRefusalBurstWindow(lockCtx, burstKey, defaultAnthropicRefusalBurstWindow)
+					if err != nil {
+						slog.Warn("content_moderation.anthropic_refusal_burst_incr_failed", "user_id", rc.UserID, "api_key_id", rc.APIKeyID, "error", err)
+					} else if count >= defaultAnthropicRefusalBurstThreshold {
+						if err := store.SetRefusalLock(lockCtx, cooldownKey, category, defaultAnthropicRefusalCooldownTTL); err != nil {
+							slog.Warn("content_moderation.anthropic_refusal_set_cooldown_failed", "user_id", rc.UserID, "api_key_id", rc.APIKeyID, "error", err)
+						} else {
+							lockLayers = append(lockLayers, "burst_cooldown")
+						}
 					}
 				}
 			}
@@ -420,13 +552,10 @@ func (s *ContentModerationService) HandleUpstreamAnthropicRefusal(
 		"refusal_category", category,
 		"lock_layer", lockLayerStr,
 		"source", refusal.Source,
+		"intermediary_block", refusal.IsIntermediaryBlock,
 		"log_only", logOnly)
 
 	excerpt := buildAnthropicRefusalSafeExcerpt(rc.Body, category, refusal.Explanation)
-	errDetail := fmt.Sprintf("source=%s; lock_layer=%s", refusal.Source, lockLayerStr)
-	if exp := strings.TrimSpace(redactContentModerationSecrets(refusal.Explanation)); exp != "" {
-		errDetail += "; explanation=" + trimRunes(exp, 300)
-	}
 	checkInput := ContentModerationCheckInput{
 		riskControlLogOnly: logOnly,
 		RequestID:          rc.RequestID,
@@ -440,22 +569,26 @@ func (s *ContentModerationService) HandleUpstreamAnthropicRefusal(
 		Provider:           PlatformAnthropic,
 		Model:              rc.Model,
 		Protocol:           ContentModerationProtocolAnthropicMessages,
-		Body:               rc.Body,
 	}
-	logEntry := s.buildLog(checkInput, cfg, ContentModerationActionUpstreamRefusal, true, category, 1.0, map[string]float64{category: 1.0}, excerpt, nil, nil, errDetail)
+	logEntry := s.buildLog(checkInput, cfg, ContentModerationActionUpstreamRefusal, true, category, 1.0, map[string]float64{category: 1.0}, excerpt, nil, nil, "")
+	logEntry.MatchedKeyword = trimRunes(fmt.Sprintf("%s:%s", refusal.Source, lockLayerStr), 120)
 	if logOnly {
 		logEntry.Mode = ContentModerationModeRiskControlLogOnly
 	} else {
 		logEntry.Mode = "post_upstream"
 	}
-	s.enqueueRefusalAuditLog(checkInput, cfg, logEntry)
+	if refusal.IsIntermediaryBlock {
+		// Intermediary local circuit-breaker: record evidence without auto-ban side effects.
+		s.enqueueRecord(checkInput, cfg, logEntry, "", false, false)
+	} else {
+		s.enqueueRefusalAuditLog(checkInput, cfg, logEntry)
+	}
 }
 
 func (s *ContentModerationService) enqueueRefusalAuditLog(input ContentModerationCheckInput, cfg *ContentModerationConfig, logEntry *ContentModerationLog) {
 	if s == nil || s.repo == nil || logEntry == nil {
 		return
 	}
-	// Never apply auto-ban side effects from refusal_block or when CyberPolicyExcludeFromBanCount is enabled.
 	applySideEffects := logEntry.Action == ContentModerationActionUpstreamRefusal &&
 		!input.riskControlLogOnly &&
 		cfg != nil &&
@@ -516,100 +649,174 @@ func NotifyAnthropicRefusalOnErrorBody(ctx context.Context, c *gin.Context, body
 	return info, true
 }
 
-// DetectAnthropicRefusalFromSSEData detects stop_reason == "refusal" in an
-// Anthropic SSE message_delta JSON payload.
+// DetectAnthropicRefusalFromSSEData strictly decodes an Anthropic SSE
+// message_delta JSON payload (handling JSON escape equivalence such as
+// \u0072efusal) and detects delta.stop_reason == "refusal".
 func DetectAnthropicRefusalFromSSEData(data string) (AnthropicRefusalInfo, bool) {
-	if data == "" || data == "[DONE]" || !strings.Contains(data, "refusal") {
+	data = strings.TrimSpace(data)
+	if data == "" || data == "[DONE]" {
 		return AnthropicRefusalInfo{}, false
 	}
-	parsed := gjson.Parse(data)
-	if parsed.Get("type").String() != "message_delta" {
+	// Fast path skip only when neither "refusal" nor JSON unicode escape "\u" is present.
+	if !strings.Contains(data, "refusal") && !strings.Contains(data, `\u`) {
 		return AnthropicRefusalInfo{}, false
 	}
-	delta := parsed.Get("delta")
-	if strings.TrimSpace(delta.Get("stop_reason").String()) != "refusal" {
+	var payload struct {
+		Type  string `json:"type"`
+		Delta struct {
+			StopReason  string `json:"stop_reason"`
+			StopDetails struct {
+				Type        string `json:"type"`
+				Category    string `json:"category"`
+				Explanation string `json:"explanation"`
+			} `json:"stop_details"`
+		} `json:"delta"`
+	}
+	if err := json.Unmarshal([]byte(data), &payload); err != nil {
 		return AnthropicRefusalInfo{}, false
 	}
-	details := delta.Get("stop_details")
+	if payload.Type != "message_delta" || strings.TrimSpace(payload.Delta.StopReason) != "refusal" {
+		return AnthropicRefusalInfo{}, false
+	}
 	return AnthropicRefusalInfo{
-		Category:    strings.TrimSpace(details.Get("category").String()),
-		DetailType:  strings.TrimSpace(details.Get("type").String()),
-		Explanation: strings.TrimSpace(details.Get("explanation").String()),
+		Category:    normalizeRefusalCategory(payload.Delta.StopDetails.Category),
+		DetailType:  strings.TrimSpace(payload.Delta.StopDetails.Type),
+		Explanation: strings.TrimSpace(payload.Delta.StopDetails.Explanation),
 		Source:      "sse",
 	}, true
 }
 
-// DetectAnthropicRefusalFromJSON detects top-level stop_reason == "refusal" in
-// a non-streaming Anthropic /v1/messages JSON response.
+// DetectAnthropicRefusalFromJSON strictly decodes a non-streaming Anthropic
+// /v1/messages JSON response and detects top-level stop_reason == "refusal".
 func DetectAnthropicRefusalFromJSON(body []byte) (AnthropicRefusalInfo, bool) {
-	if len(body) == 0 || !strings.Contains(string(body), "refusal") {
+	if len(body) == 0 {
 		return AnthropicRefusalInfo{}, false
 	}
-	if !gjson.ValidBytes(body) {
+	s := string(body)
+	if !strings.Contains(s, "refusal") && !strings.Contains(s, `\u`) {
 		return AnthropicRefusalInfo{}, false
 	}
-	parsed := gjson.ParseBytes(body)
-	if strings.TrimSpace(parsed.Get("stop_reason").String()) != "refusal" {
+	var payload struct {
+		StopReason  string `json:"stop_reason"`
+		StopDetails struct {
+			Type        string `json:"type"`
+			Category    string `json:"category"`
+			Explanation string `json:"explanation"`
+		} `json:"stop_details"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
 		return AnthropicRefusalInfo{}, false
 	}
-	details := parsed.Get("stop_details")
+	if strings.TrimSpace(payload.StopReason) != "refusal" {
+		return AnthropicRefusalInfo{}, false
+	}
 	return AnthropicRefusalInfo{
-		Category:    strings.TrimSpace(details.Get("category").String()),
-		DetailType:  strings.TrimSpace(details.Get("type").String()),
-		Explanation: strings.TrimSpace(details.Get("explanation").String()),
+		Category:    normalizeRefusalCategory(payload.StopDetails.Category),
+		DetailType:  strings.TrimSpace(payload.StopDetails.Type),
+		Explanation: strings.TrimSpace(payload.StopDetails.Explanation),
 		Source:      "json",
 	}, true
 }
 
-// DetectAnthropicRefusalFromErrorBody detects explicit Anthropic refusal error
-// payloads returned by intermediaries (e.g., yfAPI "claude refusal (..." or
-// wrapped refusal JSON with reasoning_extraction).
+// DetectAnthropicRefusalFromErrorBody strictly parses structured error JSON
+// (no bare whole-body substring matching) to distinguish genuine Anthropic
+// refusal responses from intermediary local circuit-breaker errors and ordinary
+// validation errors that echo user input.
 func DetectAnthropicRefusalFromErrorBody(body []byte) (AnthropicRefusalInfo, bool) {
-	if len(body) == 0 {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return AnthropicRefusalInfo{}, false
 	}
-	raw := string(body)
-	lower := strings.ToLower(raw)
-
-	hasClaudeRefusal := strings.Contains(lower, "claude refusal (")
-	hasStopReasonRefusal := strings.Contains(lower, `"stop_reason":"refusal"`) || strings.Contains(lower, `"stop_reason": "refusal"`)
-	hasReasoningExtraction := strings.Contains(lower, "reasoning_extraction")
-
-	if !hasClaudeRefusal && !hasStopReasonRefusal && !(hasReasoningExtraction && strings.Contains(lower, "refusal")) {
+	var payload struct {
+		Type       string `json:"type"`
+		Code       string `json:"code"`
+		StopReason string `json:"stop_reason"`
+		Message    string `json:"message"`
+		StopDetails struct {
+			Type        string `json:"type"`
+			Category    string `json:"category"`
+			Explanation string `json:"explanation"`
+		} `json:"stop_details"`
+		Error struct {
+			Type        string `json:"type"`
+			Code        string `json:"code"`
+			StopReason  string `json:"stop_reason"`
+			Message     string `json:"message"`
+			StopDetails struct {
+				Type        string `json:"type"`
+				Category    string `json:"category"`
+				Explanation string `json:"explanation"`
+			} `json:"stop_details"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
 		return AnthropicRefusalInfo{}, false
 	}
 
-	category := ""
-	explanation := extractUpstreamErrorMessage(body)
-	if gjson.ValidBytes(body) {
-		parsed := gjson.ParseBytes(body)
-		for _, path := range []string{"stop_details.category", "error.stop_details.category", "delta.stop_details.category"} {
-			if c := strings.TrimSpace(parsed.Get(path).String()); c != "" {
-				category = c
-				break
-			}
-		}
-		for _, path := range []string{"stop_details.explanation", "error.stop_details.explanation", "delta.stop_details.explanation"} {
-			if e := strings.TrimSpace(parsed.Get(path).String()); e != "" {
-				explanation = e
-				break
-			}
-		}
+	errType := strings.ToLower(strings.TrimSpace(payload.Error.Type))
+	if errType == "" {
+		errType = strings.ToLower(strings.TrimSpace(payload.Type))
 	}
+	errCode := strings.ToLower(strings.TrimSpace(payload.Error.Code))
+	if errCode == "" {
+		errCode = strings.ToLower(strings.TrimSpace(payload.Code))
+	}
+	errMsg := strings.TrimSpace(payload.Error.Message)
+	if errMsg == "" {
+		errMsg = strings.TrimSpace(payload.Message)
+	}
+	errMsgLower := strings.ToLower(errMsg)
+
+	// 1. Intermediary local circuit-breaker error (e.g. yfAPI local refusal lock).
+	switch errCode {
+	case "refusal_session_blocked", "anthropic_refusal_blocked", "session_blocked_by_refusal_policy":
+		return AnthropicRefusalInfo{
+			Category:            "refusal",
+			Explanation:         errMsg,
+			Source:              "error_body",
+			IsIntermediaryBlock: true,
+		}, true
+	}
+	switch errType {
+	case "refusal_session_blocked", "anthropic_refusal_blocked", "session_blocked_by_refusal_policy":
+		return AnthropicRefusalInfo{
+			Category:            "refusal",
+			Explanation:         errMsg,
+			Source:              "error_body",
+			IsIntermediaryBlock: true,
+		}, true
+	}
+
+	// 2. Genuine upstream Anthropic refusal wrapped in an error JSON.
+	isStopReasonRefusal := strings.TrimSpace(payload.StopReason) == "refusal" ||
+		strings.TrimSpace(payload.Error.StopReason) == "refusal" ||
+		errType == "refusal" ||
+		errCode == "refusal"
+	isAnchoredClaudeRefusal := strings.HasPrefix(errMsgLower, "claude refusal (")
+
+	if !isStopReasonRefusal && !isAnchoredClaudeRefusal {
+		return AnthropicRefusalInfo{}, false
+	}
+
+	category := payload.Error.StopDetails.Category
 	if category == "" {
-		for _, known := range []string{"reasoning_extraction", "frontier_llm", "general_harms", "cyber", "bio"} {
-			if strings.Contains(lower, known) {
-				category = known
-				break
-			}
+		category = payload.StopDetails.Category
+	}
+	if category == "" && isAnchoredClaudeRefusal {
+		if end := strings.IndexByte(errMsgLower, ')'); end > len("claude refusal (") {
+			category = errMsgLower[len("claude refusal ("):end]
 		}
+	}
+	explanation := payload.Error.StopDetails.Explanation
+	if explanation == "" {
+		explanation = payload.StopDetails.Explanation
 	}
 	if explanation == "" {
-		explanation = trimRunes(raw, 240)
+		explanation = errMsg
 	}
+
 	return AnthropicRefusalInfo{
-		Category:    category,
-		Explanation: explanation,
+		Category:    normalizeRefusalCategory(category),
+		Explanation: strings.TrimSpace(explanation),
 		Source:      "error_body",
 	}, true
 }
@@ -617,12 +824,12 @@ func DetectAnthropicRefusalFromErrorBody(body []byte) (AnthropicRefusalInfo, boo
 func buildAnthropicRefusalSafeExcerpt(body []byte, category, explanation string) string {
 	var parts []string
 	if category != "" {
-		parts = append(parts, "refusal_category="+category)
+		parts = append(parts, "refusal_category="+normalizeRefusalCategory(category))
 	}
 	if exp := strings.TrimSpace(redactContentModerationSecrets(explanation)); exp != "" {
 		parts = append(parts, "explanation="+trimRunes(exp, 200))
 	}
-	if len(body) > 0 && gjson.ValidBytes(body) {
+	if len(body) > 0 && len(body) <= maxRefusalFingerprintInputBytes && gjson.ValidBytes(body) {
 		collector := moderationTextCollector{filterReminders: true}
 		var sysParts []string
 		collector.collectAnthropicSystem(gjson.GetBytes(body, "system"), &sysParts)

@@ -916,6 +916,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	clientDisconnected := false // 客户端断开标志，断开后继续读取上游以获取完整usage
 	toolNameRestorer := newToolNameStreamRestorer(toolNameRewriteFromContext(c))
 	sawTerminalEvent := false
+	sawRefusal := false
 	useNoopDeltaKeepalive := c != nil && c.Request != nil && shouldUseClaudeCodeNoopDeltaKeepalive(c.GetHeader("User-Agent"))
 	noopDeltaKeepaliveBlockIndex := -1
 	noopDeltaKeepaliveDeltaType := ""
@@ -928,16 +929,22 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		}
 
 		eventName := ""
-		dataLine := ""
+		var dataParts []string
 		for _, line := range lines {
 			trimmed := strings.TrimSpace(line)
 			if strings.HasPrefix(trimmed, "event:") {
 				eventName = strings.TrimSpace(strings.TrimPrefix(trimmed, "event:"))
 				continue
 			}
-			if dataLine == "" && strings.HasPrefix(trimmed, "data:") {
-				dataLine = strings.TrimLeft(strings.TrimPrefix(trimmed, "data:"), " \t\n\f\r")
+			if strings.HasPrefix(trimmed, "data:") {
+				dataParts = append(dataParts, strings.TrimLeft(strings.TrimPrefix(trimmed, "data:"), " \t\n\f\r"))
 			}
+		}
+		dataLine := ""
+		if len(dataParts) == 1 {
+			dataLine = dataParts[0]
+		} else if len(dataParts) > 1 {
+			dataLine = strings.Join(dataParts, "\n")
 		}
 
 		if eventName == "error" {
@@ -1041,7 +1048,10 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		}
 		if eventType == "message_delta" {
 			if account != nil && account.Platform == PlatformAnthropic {
-				NotifyAnthropicRefusalOnSSEData(ctx, c, dataLine, account.ID)
+				if _, ok := NotifyAnthropicRefusalOnSSEData(ctx, c, dataLine, account.ID); ok {
+					sawRefusal = true
+					sawTerminalEvent = true
+				}
 			}
 			if u, ok := event["usage"].(map[string]any); ok {
 				eventChanged = reconcileCachedTokens(u) || eventChanged
@@ -1307,6 +1317,9 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			}
 			if clientDisconnected {
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, fmt.Errorf("stream usage incomplete after timeout")
+			}
+			if sawRefusal {
+				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
 			}
 			logger.LegacyPrintf("service.gateway", "Stream data interval timeout: account=%d model=%s interval=%s", account.ID, originalModel, streamInterval)
 			// 处理流超时，可能标记账户为临时不可调度或错误状态

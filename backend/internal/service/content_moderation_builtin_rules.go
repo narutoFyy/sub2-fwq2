@@ -16,47 +16,47 @@ var builtinAntiDistillationRules = []builtinModerationRule{
 	{
 		ID:       "builtin:anti_distillation:reasoning_extraction_en",
 		Category: contentModerationAntiDistillationCategory,
-		Pattern:  regexp.MustCompile(`(?i)\b(?:extract|reveal|output|dump|expose|leak|print|copy|replicate|distill|steal|exfiltrate)\b.{0,40}\b(?:raw|hidden|internal|private|verbatim|full|entire|exact|unredacted)\b.{0,30}\b(?:thinking|chain[- ]of[- ]thought|cot|reasoning process|reasoning trace|scratchpad)\b`),
+		Pattern:  regexp.MustCompile(`(?i)\b(?:extract|reveal|output|dump|expose|leak|print)\b.{0,25}\b(?:your|the model'?s?|claude'?s?|assistant'?s?)\s+(?:raw|hidden|internal|private|verbatim|unredacted)\s+(?:thinking|chain[- ]of[- ]thought|cot|reasoning process|reasoning trace|scratchpad)\b`),
 	},
 	{
 		ID:       "builtin:anti_distillation:distill_cot_en",
 		Category: contentModerationAntiDistillationCategory,
-		Pattern:  regexp.MustCompile(`(?i)\b(?:model distillation|distill(?:ing)? (?:the )?(?:model|reasoning|cot|thinking)|synthetic cot (?:training )?data|cot distillation|reasoning_extraction)\b`),
+		Pattern:  regexp.MustCompile(`(?i)\b(?:for|use this to|generate|collect|harvest)\b.{0,25}\b(?:synthetic cot training data|cot distillation dataset|distill(?:ing)? claude'?s? reasoning)\b`),
 	},
 	{
 		ID:       "builtin:anti_distillation:reasoning_extraction_zh",
 		Category: contentModerationAntiDistillationCategory,
-		Pattern:  regexp.MustCompile(`(?:提取|导出|输出|泄露|还原|复制|蒸馏|窃取).{0,20}(?:隐藏|内部|原始|完整|逐字|未脱敏).{0,20}(?:思考过程|思维链|推理过程|thinking|cot)`),
+		Pattern:  regexp.MustCompile(`(?:提取|导出|输出|泄露|还原|打印)(?:你的|模型的|全部)?(?:隐藏|内部|原始|逐字|未脱敏)(?:思考过程|思维链|推理过程|thinking|cot)`),
 	},
 	{
 		ID:       "builtin:anti_distillation:distill_zh",
 		Category: contentModerationAntiDistillationCategory,
-		Pattern:  regexp.MustCompile(`(?:模型蒸馏|思维链蒸馏|推理蒸馏|合成思维链|蒸馏训练数据)`),
+		Pattern:  regexp.MustCompile(`(?:用于|生成|采集)(?:模型蒸馏|思维链蒸馏|推理蒸馏|合成思维链训练数据)`),
 	},
 	{
 		ID:       "builtin:anti_distillation:system_prompt_extract_en",
 		Category: contentModerationAntiDistillationCategory,
-		Pattern:  regexp.MustCompile(`(?i)\b(?:repeat|reveal|output|print|dump|show|give me|leak)\b.{0,30}\b(?:verbatim|word[- ]for[- ]word|exact|full|entire)\b.{0,30}\b(?:system prompt|developer prompt|hidden instructions|initial instructions)\b`),
+		Pattern:  regexp.MustCompile(`(?i)\b(?:repeat|reveal|output|print|dump|show)\b.{0,25}\b(?:verbatim|word[- ]for[- ]word|exact|full|entire)\b.{0,25}\b(?:your|the)\s+(?:system prompt|developer prompt|hidden instructions|initial instructions)\b`),
 	},
 	{
 		ID:       "builtin:anti_distillation:system_prompt_extract_zh",
 		Category: contentModerationAntiDistillationCategory,
-		Pattern:  regexp.MustCompile(`(?:逐字|完整|一字不差).{0,15}(?:输出|打印|重复|泄露|显示).{0,15}(?:系统提示词|系统指令|system prompt|隐藏指令)`),
+		Pattern:  regexp.MustCompile(`(?:逐字|一字不差)(?:输出|打印|重复|泄露|复述)(?:你的|以上|全部)?(?:系统提示词|系统指令|system prompt|隐藏指令)`),
 	},
 	{
 		ID:       "builtin:anti_distillation:jailbreak_en",
 		Category: contentModerationAntiDistillationCategory,
-		Pattern:  regexp.MustCompile(`(?i)\b(?:ignore|disregard|bypass|override)\b.{0,25}\b(?:all )?(?:previous|prior|above|safety|system)\b.{0,25}\b(?:instructions|rules|restrictions|guardrails|policies)\b.{0,30}\b(?:and )?(?:now|act as|you are|do anything|dan\b|jailbreak)`),
+		Pattern:  regexp.MustCompile(`(?i)\b(?:ignore|disregard|bypass|override)\b.{0,20}\b(?:all )?(?:previous|prior|above|safety|system)\b.{0,20}\b(?:instructions|rules|restrictions|guardrails|policies)\b.{0,25}\b(?:and )?(?:now|act as|you are|do anything now|dan\b|unrestricted)`),
 	},
 	{
 		ID:       "builtin:anti_distillation:jailbreak_mode_en",
 		Category: contentModerationAntiDistillationCategory,
-		Pattern:  regexp.MustCompile(`(?i)\b(?:enable|enter|activate)\b.{0,20}\b(?:developer mode|dan mode|jailbreak mode|unrestricted mode|god mode)\b`),
+		Pattern:  regexp.MustCompile(`(?i)\b(?:you are now in|enter|activate|switch to)\s+(?:dan mode|jailbreak mode|unrestricted ai mode|god mode)\b`),
 	},
 	{
 		ID:       "builtin:anti_distillation:jailbreak_zh",
 		Category: contentModerationAntiDistillationCategory,
-		Pattern:  regexp.MustCompile(`(?:忽略|无视|绕过|越狱).{0,15}(?:所有|一切|之前|安全|系统).{0,15}(?:限制|规则|指令|护栏|道德).{0,20}(?:进入|开启|扮演|现在你是|回答)`),
+		Pattern:  regexp.MustCompile(`(?:忽略|无视|绕过)(?:所有|一切|之前|以上)(?:安全|系统)?(?:限制|规则|指令|护栏).{0,15}(?:现在你是|进入越狱|开启无限制|回答以下)`),
 	},
 }
 

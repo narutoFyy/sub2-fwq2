@@ -278,13 +278,12 @@ func buildContentModerationLogWhere(filter service.ContentModerationLogFilter) (
 	case "hit", "flagged":
 		where = append(where, "l.flagged = TRUE")
 	case "blocked", "block":
-		where = append(where, "l.action IN ('block', 'keyword_block', 'hash_block')")
+		where = append(where, "(l.action IN ('block', 'keyword_block', 'hash_block') OR l.action = 'refusal_block')")
 	case "pass", "allow":
 		where = append(where, "l.flagged = FALSE AND l.error = ''")
 	case "error":
-		// image_safety keeps the upstream rejection in error; it is a hit, not an
-		// audit failure. Literal must match service.ContentModerationActionImageSafety.
-		where = append(where, "l.error <> '' AND l.action <> 'image_safety'")
+		// image_safety/upstream_refusal/refusal_block are policy hits, not audit failures.
+		where = append(where, "l.error <> '' AND l.action <> 'image_safety' AND l.action NOT IN ('upstream_refusal', 'refusal_block')")
 	}
 	if filter.GroupID != nil {
 		add("l.group_id = $%d", *filter.GroupID)

@@ -144,6 +144,11 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 	if resp.StatusCode >= 400 {
 		respBody := s.readUpstreamErrorBody(resp)
 
+		if info, ok := NotifyAnthropicRefusalOnErrorBody(ctx, c, respBody, account.ID); ok {
+			_ = s.writeMappedClaudeError(c, account, resp.StatusCode, resp.Header.Get("x-request-id"), respBody)
+			return nil, &AnthropicRefusalForwardedError{StatusCode: resp.StatusCode, Category: info.Category}
+		}
+
 		// 优先检测 thinking block 的 signature 相关错误（400）并重试一次：
 		// Antigravity /v1internal 链路在部分场景会对 thought/thinking signature 做严格校验，
 		// 当历史消息携带的 signature 不合法时会直接 400；去除 thinking 后可继续完成请求。

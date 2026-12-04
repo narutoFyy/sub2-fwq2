@@ -512,6 +512,8 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 		keepaliveTimer.Reset(keepaliveInterval)
 	}
 	inPartialEvent := false
+	sawRefusal := false
+	var pendingDataLines []string
 	clientModel := compositeClientModel(ctx, "")
 
 	for {
@@ -556,9 +558,13 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 			line := ev.line
 			if data, ok := extractAnthropicSSEDataLine(line); ok {
 				trimmed := strings.TrimSpace(data)
+				pendingDataLines = append(pendingDataLines, trimmed)
 				observer.ObserveAnthropic([]byte(trimmed))
 				if account != nil && account.Platform == PlatformAnthropic {
-					NotifyAnthropicRefusalOnSSEData(ctx, c, trimmed, account.ID)
+					if _, ok := NotifyAnthropicRefusalOnSSEData(ctx, c, trimmed, account.ID); ok {
+						sawRefusal = true
+						sawTerminalEvent = true
+					}
 				}
 				if anthropicStreamEventIsTerminal("", trimmed) {
 					sawTerminalEvent = true
@@ -579,6 +585,16 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				if rewritten, err := sjson.Set(data, "message.model", clientModel); err == nil {
 					line = "data: " + rewritten
 				}
+			}
+
+			if line == "" && len(pendingDataLines) > 0 {
+				if len(pendingDataLines) > 1 && account != nil && account.Platform == PlatformAnthropic {
+					if _, ok := NotifyAnthropicRefusalOnSSEData(ctx, c, strings.Join(pendingDataLines, "\n"), account.ID); ok {
+						sawRefusal = true
+						sawTerminalEvent = true
+					}
+				}
+				pendingDataLines = pendingDataLines[:0]
 			}
 
 			if !clientDisconnected {
@@ -607,6 +623,9 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 			}
 			if clientDisconnected {
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, fmt.Errorf("stream usage incomplete after timeout")
+			}
+			if sawRefusal {
+				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
 			}
 			logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Stream data interval timeout: account=%d model=%s interval=%s", account.ID, model, streamInterval)
 			if s.rateLimitService != nil {

@@ -179,6 +179,14 @@ func (s *GatewayService) ForwardAsResponses(
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 
+		// Real Anthropic refusal: lock + forward error without account penalty or failover.
+		if account != nil && account.Platform == PlatformAnthropic {
+			if info, ok := NotifyAnthropicRefusalOnErrorBody(ctx, c, respBody, account.ID); ok {
+				writeResponsesError(c, mapUpstreamStatusCode(resp.StatusCode), AnthropicRefusalBlockedErrorCode, upstreamMsg)
+				return nil, &AnthropicRefusalForwardedError{StatusCode: resp.StatusCode, Category: info.Category}
+			}
+		}
+
 		// Apply account policies even for statuses outside the default failover list.
 		shouldDisable := false
 		if s.rateLimitService != nil {

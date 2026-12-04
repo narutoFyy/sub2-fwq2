@@ -7,23 +7,37 @@ import (
 )
 
 var contentModerationSecretPatterns = []*regexp.Regexp{
+	// Full HTTP/HTTPS URLs.
 	regexp.MustCompile(`(?i)\bhttps?://[^\s"'<>，。；、]+`),
-	regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])((?:x[-_]?api[-_]?key|x[-_]?auth[-_]?token|anthropic[-_]?api[-_]?key|openai[-_]?api[-_]?key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|token|session|cookie|set[_-]?cookie|authorization|bearer|password|passwd|pwd|secret|client[_-]?secret|private[_-]?key|credential)\s*["']?\s*[:=]\s*)(["']?)[^"'\s,;，。；、]{4,}`),
-	regexp.MustCompile(`(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}`),
+	// Full Authorization / Proxy-Authorization / Cookie / Set-Cookie headers or lines (including spaces/semicolons until newline or quote).
+	regexp.MustCompile(`(?i)\b((?:proxy[-_]?)?authorization\s*[:=]\s*)(?:(?:bearer|basic|token|digest)\s+)?[^\r\n"',;]+`),
+	regexp.MustCompile(`(?i)\b((?:set[-_]?)?cookie\s*[:=]\s*)[^\r\n"']+`),
+	// Bearer / Basic tokens anywhere.
+	regexp.MustCompile(`(?i)\b((?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{6,}`),
+	// Other sensitive key=value or JSON-style key:value pairs (including values with spaces when quoted, or unquoted tokens).
+	regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])((?:x[-_]?api[-_]?key|x[-_]?auth[-_]?token|anthropic[-_]?api[-_]?key|openai[-_]?api[-_]?key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|token|session|password|passwd|pwd|secret|client[_-]?secret|private[_-]?key|credential)\s*["']?\s*[:=]\s*)(?:"[^"\r\n]{1,256}"|'[^'\r\n]{1,256}'|[^\s"',;，。；、]{4,})`),
+	// JWTs.
 	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`),
+	// Prefixed API keys / secrets.
 	regexp.MustCompile(`(?i)\b(?:sk-ant-[A-Za-z0-9._~+/=-]{6,}|sk-proj-[A-Za-z0-9._~+/=-]{6,}|(?:sk|sess|rk|pk|ak|api|key|token|secret)[_-][A-Za-z0-9._~+/=-]{8,})\b`),
+	// Long hex, base64url, base64, and UUIDs.
 	regexp.MustCompile(`\b[0-9a-fA-F]{32,}\b`),
 	regexp.MustCompile(`\b[A-Za-z0-9_-]{48,}\b`),
 	regexp.MustCompile(`\b[A-Za-z0-9+/]{48,}={0,2}\b`),
 	regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`),
 }
 
-var sensitiveJSONKeyPattern = regexp.MustCompile(`(?i)^(?:x[-_]?api[-_]?key|x[-_]?auth[-_]?token|anthropic[-_]?api[-_]?key|openai[-_]?api[-_]?key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|token|cookie|set[_-]?cookie|authorization|password|passwd|pwd|secret|client[_-]?secret|private[_-]?key|credential|credentials|auth_token)$`)
+var sensitiveJSONKeyPattern = regexp.MustCompile(`(?i)^(?:x[-_]?api[-_]?key|x[-_]?auth[-_]?token|anthropic[-_]?api[-_]?key|openai[-_]?api[-_]?key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|token|cookie|set[-_]?cookie|authorization|proxy[-_]?authorization|password|passwd|pwd|secret|client[_-]?secret|private[_-]?key|credential|credentials|auth_token)$`)
+
+const maxRedactJSONBytes = 512 * 1024
 
 func redactContentModerationSecrets(text string) string {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return ""
+	}
+	if len(text) > maxRedactJSONBytes {
+		text = truncateUTF8ByBytes(text, maxRedactJSONBytes)
 	}
 	// If the text is valid JSON (object or array), recursively redact sensitive keys first.
 	if (strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[")) && json.Valid([]byte(text)) {
@@ -35,28 +49,7 @@ func redactContentModerationSecrets(text string) string {
 			}
 		}
 	}
-	out := text
-	for idx, pattern := range contentModerationSecretPatterns {
-		switch idx {
-		case 1:
-			out = pattern.ReplaceAllStringFunc(out, func(m string) string {
-				sub := pattern.FindStringSubmatch(m)
-				if len(sub) >= 3 {
-					lead := ""
-					if len(m) > 0 && (m[0] == '"' || m[0] == '\'' || m[0] == ' ' || m[0] == ',' || m[0] == '{') {
-						lead = m[:1]
-					}
-					return lead + sub[1] + sub[2] + "[已脱敏]"
-				}
-				return "[已脱敏]"
-			})
-		case 2:
-			out = pattern.ReplaceAllString(out, `${1}[已脱敏]`)
-		default:
-			out = pattern.ReplaceAllString(out, `[已脱敏]`)
-		}
-	}
-	return out
+	return redactContentModerationSecretsPlain(text)
 }
 
 func redactJSONRecursive(v any, depth int) any {
@@ -81,6 +74,16 @@ func redactJSONRecursive(v any, depth int) any {
 		}
 		return out
 	case string:
+		trimmed := strings.TrimSpace(val)
+		if depth < 16 && (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && len(trimmed) <= 65536 && json.Valid([]byte(trimmed)) {
+			var nested any
+			if err := json.Unmarshal([]byte(trimmed), &nested); err == nil {
+				redactedNested := redactJSONRecursive(nested, depth+1)
+				if encoded, err := json.Marshal(redactedNested); err == nil {
+					return redactContentModerationSecretsPlain(string(encoded))
+				}
+			}
+		}
 		return redactContentModerationSecretsPlain(val)
 	default:
 		return val
@@ -95,20 +98,20 @@ func redactContentModerationSecretsPlain(text string) string {
 	out := text
 	for idx, pattern := range contentModerationSecretPatterns {
 		switch idx {
-		case 1:
+		case 1, 2, 3:
+			out = pattern.ReplaceAllString(out, `${1}[已脱敏]`)
+		case 4:
 			out = pattern.ReplaceAllStringFunc(out, func(m string) string {
 				sub := pattern.FindStringSubmatch(m)
-				if len(sub) >= 3 {
+				if len(sub) >= 2 {
 					lead := ""
 					if len(m) > 0 && (m[0] == '"' || m[0] == '\'' || m[0] == ' ' || m[0] == ',' || m[0] == '{') {
 						lead = m[:1]
 					}
-					return lead + sub[1] + sub[2] + "[已脱敏]"
+					return lead + sub[1] + "[已脱敏]"
 				}
 				return "[已脱敏]"
 			})
-		case 2:
-			out = pattern.ReplaceAllString(out, `${1}[已脱敏]`)
 		default:
 			out = pattern.ReplaceAllString(out, `[已脱敏]`)
 		}

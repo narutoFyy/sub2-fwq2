@@ -445,6 +445,12 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			})
 		}
 
+		if resp.StatusCode >= 400 {
+			if refusalErr, handled := s.handleAnthropicRefusalErrorIfPresent(ctx, resp, c, account); handled {
+				return nil, refusalErr
+			}
+		}
+
 		if resp.StatusCode == http.StatusUnauthorized && !retriedRotatedToken &&
 			attempt < maxRetryAttempts && time.Since(retryStart) < maxRetryElapsed {
 			if rotatedToken := s.rotatedClaudeAccessToken(ctx, account, token); rotatedToken != "" {
@@ -524,6 +530,19 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 
 							retryRespBody, retryReadErr := s.readUpstreamErrorBody(retryResp)
 							_ = retryResp.Body.Close()
+							if retryReadErr == nil && account != nil && account.Platform == PlatformAnthropic {
+								if info, ok := NotifyAnthropicRefusalOnErrorBody(ctx, c, retryRespBody, account.ID); ok {
+									MarkResponseCommitted(c)
+									if c != nil {
+										ct := strings.TrimSpace(retryResp.Header.Get("Content-Type"))
+										if ct == "" {
+											ct = "application/json"
+										}
+										c.Data(retryResp.StatusCode, ct, retryRespBody)
+									}
+									return nil, &AnthropicRefusalForwardedError{StatusCode: retryResp.StatusCode, Category: info.Category}
+								}
+							}
 							if retryReadErr == nil && retryResp.StatusCode == 400 && s.isSignatureErrorPattern(ctx, account, retryRespBody) {
 								appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 									ProxyID:            opsUpstreamProxyID(account),

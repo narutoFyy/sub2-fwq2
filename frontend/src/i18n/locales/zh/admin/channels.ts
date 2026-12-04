@@ -528,6 +528,8 @@ export default {
         block: '拦截',
         keywordBlock: '关键词拦截',
         cyberPolicy: '网络安全策略',
+        upstreamRefusal: '上游拒答',
+        refusalBlock: '拒答熔断拦截',
         imageSafety: '生图安全拒绝',
         error: '异常',
       },

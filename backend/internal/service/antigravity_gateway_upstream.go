@@ -172,6 +172,8 @@ func (s *AntigravityGatewayService) streamUpstreamResponse(c *gin.Context, resp 
 func (s *AntigravityGatewayService) streamUpstreamResponseWithAccount(c *gin.Context, resp *http.Response, accountID int64, startTime time.Time) *antigravityStreamResult {
 	usage := &ClaudeUsage{}
 	var firstTokenMs *int
+	var pendingDataLines []string
+	sawRefusal := false
 
 	scanner := bufio.NewScanner(resp.Body)
 	maxLineSize := defaultMaxLineSize
@@ -271,8 +273,18 @@ func (s *AntigravityGatewayService) streamUpstreamResponseWithAccount(c *gin.Con
 			line := ev.line
 			if data, ok := extractAnthropicSSEDataLine(line); ok {
 				trimmed := strings.TrimSpace(data)
+				pendingDataLines = append(pendingDataLines, trimmed)
 				upstreamResponseModelObserverFromContext(c).ObserveAnthropic([]byte(trimmed))
-				NotifyAnthropicRefusalOnSSEData(c.Request.Context(), c, trimmed, accountID)
+				if _, ok := NotifyAnthropicRefusalOnSSEData(c.Request.Context(), c, trimmed, accountID); ok {
+					sawRefusal = true
+				}
+			} else if strings.TrimSpace(line) == "" && len(pendingDataLines) > 0 {
+				if len(pendingDataLines) > 1 {
+					if _, ok := NotifyAnthropicRefusalOnSSEData(c.Request.Context(), c, strings.Join(pendingDataLines, "\n"), accountID); ok {
+						sawRefusal = true
+					}
+				}
+				pendingDataLines = pendingDataLines[:0]
 			}
 
 			// 记录首 token 时间
@@ -295,6 +307,9 @@ func (s *AntigravityGatewayService) streamUpstreamResponseWithAccount(c *gin.Con
 			if cw.Disconnected() {
 				logger.LegacyPrintf("service.antigravity_gateway", "Upstream timeout after client disconnect (antigravity upstream), returning collected usage")
 				return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}
+			}
+			if sawRefusal {
+				return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}
 			}
 			logger.LegacyPrintf("service.antigravity_gateway", "Stream data interval timeout (antigravity upstream)")
 			return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs}

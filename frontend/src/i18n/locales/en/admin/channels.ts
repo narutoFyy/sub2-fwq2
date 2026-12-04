@@ -528,6 +528,8 @@ export default {
         block: 'Blocked',
         keywordBlock: 'Keyword Blocked',
         cyberPolicy: 'Cyber policy',
+        upstreamRefusal: 'Upstream refusal',
+        refusalBlock: 'Refusal lock block',
         imageSafety: 'Image safety rejection',
         error: 'Error',
       },

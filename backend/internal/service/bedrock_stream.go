@@ -149,6 +149,9 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 			// 解析 SSE 事件数据提取 usage
 			parseSSEUsagePassthrough(string(sseData), usage)
 
+			// 同步检测 Bedrock Anthropic refusal 并先落锁再向客户端写出
+			NotifyAnthropicRefusalOnSSEData(ctx, c, string(sseData), account.ID)
+
 			// 确定 SSE event type
 			eventType := gjson.GetBytes(sseData, "type").String()
 

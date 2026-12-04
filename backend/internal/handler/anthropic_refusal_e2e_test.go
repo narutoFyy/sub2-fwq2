@@ -299,21 +299,18 @@ func TestGatewayHandlerMessages_ReproducesDec04PiRefusalAndBlocksRetryAtZeroMs(t
 
 	// Build ~126KB Anthropic request without metadata.user_id (reproducing pi/1.5.2)
 	longHistory := strings.Repeat("func helper() int { return 42 }\n", 3900) // ~125KB
-	buildBody := func(lastUser string) []byte {
+	buildBody := func(messages []map[string]any) []byte {
 		b, _ := json.Marshal(map[string]any{
 			"model":      "claude-sonnet-4-5",
 			"max_tokens": 1024,
 			"stream":     true,
-			"messages": []map[string]any{
-				{"role": "user", "content": longHistory},
-				{"role": "assistant", "content": "Understood."},
-				{"role": "user", "content": lastUser},
-			},
+			"system":     "You are a coding assistant.",
+			"messages":   messages,
 		})
 		return b
 	}
 
-	send := func(userID int64, body []byte) *httptest.ResponseRecorder {
+	send := func(userID int64, body []byte) (*httptest.ResponseRecorder, time.Duration) {
 		apiKey := &service.APIKey{
 			ID: 1930, UserID: userID, GroupID: &groupID, Group: group, Status: service.StatusActive,
 			User: &service.User{ID: userID, Concurrency: 10, Balance: 100},
@@ -327,24 +324,66 @@ func TestGatewayHandlerMessages_ReproducesDec04PiRefusalAndBlocksRetryAtZeroMs(t
 		c.Request = req
 		c.Set(string(middleware.ContextKeyAPIKey), apiKey)
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: userID, Concurrency: 10})
+		start := time.Now()
 		h.Messages(c)
-		return rec
+		return rec, time.Since(start)
+	}
+
+	baseMsgs := []map[string]any{
+		{"role": "user", "content": longHistory},
+		{"role": "assistant", "content": "Understood."},
+		{"role": "user", "content": "继续分析这个流程吧"},
 	}
 
 	// 1. First request (11-char last user) -> reaches upstream once, receives SSE refusal.
-	rec1 := send(193, buildBody("继续分析这个流程吧"))
+	rec1, _ := send(193, buildBody(baseMsgs))
 	require.Equal(t, http.StatusOK, rec1.Code)
 	require.Contains(t, rec1.Body.String(), `"stop_reason":"refusal"`)
 	require.Equal(t, int32(1), upstream.calls.Load(), "must hit upstream exactly once (no failover)")
 
-	// 2. Second request (19s later, +1 char "1") -> blocked locally at 0ms with 403!
-	rec2 := send(193, buildBody("继续分析这个流程吧1"))
-	require.Equal(t, http.StatusForbidden, rec2.Code)
-	require.Contains(t, rec2.Body.String(), service.AnthropicRefusalBlockedErrorCode)
-	require.Equal(t, int32(1), upstream.calls.Load(), "second request must be blocked locally without calling upstream")
+	// 2a. Exact retry -> blocked locally with 403.
+	recExact, dExact := send(193, buildBody(baseMsgs))
+	require.Equal(t, http.StatusForbidden, recExact.Code)
+	require.Contains(t, recExact.Body.String(), service.AnthropicRefusalBlockedErrorCode)
+	require.Equal(t, int32(1), upstream.calls.Load())
+	require.Less(t, dExact, 200*time.Millisecond)
+
+	// 2b. Edit last turn (+1 char "1") -> blocked locally with 403.
+	editedMsgs := []map[string]any{
+		{"role": "user", "content": longHistory},
+		{"role": "assistant", "content": "Understood."},
+		{"role": "user", "content": "继续分析这个流程吧1"},
+	}
+	recEdit, dEdit := send(193, buildBody(editedMsgs))
+	require.Equal(t, http.StatusForbidden, recEdit.Code)
+	require.Equal(t, int32(1), upstream.calls.Load())
+	require.Less(t, dEdit, 200*time.Millisecond)
+
+	// 2c. Append single 1-char user turn -> blocked locally with 403.
+	appendUserMsgs := append(append([]map[string]any(nil), baseMsgs...), map[string]any{"role": "user", "content": "1"})
+	recAppendUser, _ := send(193, buildBody(appendUserMsgs))
+	require.Equal(t, http.StatusForbidden, recAppendUser.Code)
+	require.Equal(t, int32(1), upstream.calls.Load())
+
+	// 2d. Append assistant + 1-char user turn -> blocked locally with 403.
+	appendTurnMsgs := append(append([]map[string]any(nil), baseMsgs...),
+		map[string]any{"role": "assistant", "content": "I cannot help with that."},
+		map[string]any{"role": "user", "content": "1"},
+	)
+	recAppendTurn, _ := send(193, buildBody(appendTurnMsgs))
+	require.Equal(t, http.StatusForbidden, recAppendTurn.Code)
+	require.Equal(t, int32(1), upstream.calls.Load())
+
+	// 2e. Same user + same system starting a brand-new benign session -> ALLOWED!
+	newSessionMsgs := []map[string]any{
+		{"role": "user", "content": "Hello, help me write a Go HTTP server."},
+	}
+	recNewSession, _ := send(193, buildBody(newSessionMsgs))
+	require.Equal(t, http.StatusOK, recNewSession.Code)
+	require.Equal(t, int32(2), upstream.calls.Load(), "brand-new benign session with same system must be allowed")
 
 	// 3. Tenant isolation: user 194 with identical payload is NOT blocked by user 193's lock.
-	rec3 := send(194, buildBody("继续分析这个流程吧1"))
+	rec3, _ := send(194, buildBody(editedMsgs))
 	require.Equal(t, http.StatusOK, rec3.Code)
-	require.Equal(t, int32(2), upstream.calls.Load())
+	require.Equal(t, int32(3), upstream.calls.Load())
 }

@@ -28,20 +28,26 @@ func ExtractContentModerationInput(protocol string, body []byte) ContentModerati
 }
 
 // extractContentModerationInputForAPI enriches short follow-up user messages
-// (<= 64 runes) with the first and recent user turns so multi-turn attacks
+// (<= 15 runes) with the first and recent user turns so multi-turn attacks
 // cannot bypass OpenAI moderation with a tiny follow-up like "1" or "继续".
 // Agent tool-loop turns where ExtractContentModerationInput returns empty
 // continue to be skipped.
 func extractContentModerationInputForAPI(protocol string, body []byte) ContentModerationInput {
-	out := ExtractContentModerationInput(protocol, body)
-	if out.IsEmpty() {
-		return out
+	_, apiIn, _ := extractContentModerationInputPairForAPI(protocol, body)
+	return apiIn
+}
+
+func extractContentModerationInputPairForAPI(protocol string, body []byte) (singleTurn ContentModerationInput, apiInput ContentModerationInput, isMultiTurn bool) {
+	singleTurn = ExtractContentModerationInput(protocol, body)
+	apiInput = singleTurn
+	if singleTurn.IsEmpty() {
+		return singleTurn, apiInput, false
 	}
-	if len([]rune(out.Text)) > shortFollowUpMaxRunes {
-		return out
+	if len([]rune(singleTurn.Text)) > shortFollowUpMaxRunes {
+		return singleTurn, apiInput, false
 	}
 	if len(body) == 0 || !gjson.ValidBytes(body) {
-		return out
+		return singleTurn, apiInput, false
 	}
 	collector := moderationTextCollector{filterReminders: true}
 	var userTurns []string
@@ -55,18 +61,18 @@ func extractContentModerationInputForAPI(protocol string, body []byte) ContentMo
 	case ContentModerationProtocolGemini:
 		userTurns = collector.collectAllGeminiUserTurns(gjson.GetBytes(body, "contents"))
 	default:
-		return out
+		return singleTurn, apiInput, false
 	}
 	if len(userTurns) < 2 {
-		return out
+		return singleTurn, apiInput, false
 	}
 	merged := mergeBoundedUserTurnsForAPI(userTurns, shortFollowUpMergedMaxRunes)
 	if merged == "" {
-		return out
+		return singleTurn, apiInput, false
 	}
-	out.Text = normalizeContentModerationText(merged)
-	out.Normalize()
-	return out
+	apiInput.Text = normalizeContentModerationText(merged)
+	apiInput.Normalize()
+	return singleTurn, apiInput, true
 }
 
 // Keyword checks strip client-harness <system-reminder> blocks so normal IDE/agent
@@ -503,70 +509,73 @@ func (collector moderationTextCollector) addModerationText(parts *[]string, text
 	*parts = append(*parts, text)
 }
 
+func asciiEqualFoldAt(s string, idx int, target string) bool {
+	if idx < 0 || idx+len(target) > len(s) {
+		return false
+	}
+	for i := 0; i < len(target); i++ {
+		c := s[idx+i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != target[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// stripSystemReminderTags removes balanced <system-reminder>...</system-reminder>
+// blocks in O(n) time using raw-byte ASCII case-insensitive matching (avoiding
+// UTF-8 byte-length shifts from strings.ToLower on characters like 'İ').
+// Unclosed tags are preserved verbatim so attackers cannot hide payloads behind
+// an unclosed <system-reminder>.
 func stripSystemReminderTags(text string) string {
 	if text == "" {
 		return text
 	}
-	lower := strings.ToLower(text)
-	if !strings.Contains(lower, systemReminderOpenTag) {
-		return text
-	}
 	var b strings.Builder
 	b.Grow(len(text))
-	pos := 0
-	justStripped := false
-	for pos < len(text) {
-		relOpen := strings.Index(lower[pos:], systemReminderOpenTag)
-		if relOpen < 0 {
-			if justStripped && pos < len(text) {
-				b.WriteByte(' ')
+	var stack []int
+	strippedAny := false
+	needSpace := false
+
+	for i := 0; i < len(text); {
+		if text[i] == '<' {
+			if asciiEqualFoldAt(text, i, systemReminderOpenTag) {
+				stack = append(stack, b.Len())
+				b.WriteString(text[i : i+len(systemReminderOpenTag)])
+				i += len(systemReminderOpenTag)
+				continue
 			}
-			b.WriteString(text[pos:])
-			break
-		}
-		openIdx := pos + relOpen
-		if openIdx > pos {
-			if justStripped {
-				b.WriteByte(' ')
-			}
-			b.WriteString(text[pos:openIdx])
-			justStripped = false
-		}
-		// Find matching close tag with nesting depth tracking.
-		// If unclosed, do NOT strip the remainder (prevents unclosed-tag bypass).
-		scan := openIdx + len(systemReminderOpenTag)
-		depth := 1
-		matchedCloseEnd := -1
-		for scan < len(text) && depth > 0 {
-			nextOpen := strings.Index(lower[scan:], systemReminderOpenTag)
-			nextClose := strings.Index(lower[scan:], systemReminderCloseTag)
-			if nextClose < 0 {
-				break
-			}
-			if nextOpen >= 0 && nextOpen < nextClose {
-				depth++
-				scan = scan + nextOpen + len(systemReminderOpenTag)
-			} else {
-				depth--
-				scan = scan + nextClose + len(systemReminderCloseTag)
-				if depth == 0 {
-					matchedCloseEnd = scan
+			if asciiEqualFoldAt(text, i, systemReminderCloseTag) {
+				if len(stack) > 0 {
+					startLen := stack[len(stack)-1]
+					stack = stack[:len(stack)-1]
+					// Truncate builder back to before the matching open tag.
+					raw := b.String()[:startLen]
+					b.Reset()
+					b.WriteString(raw)
+					strippedAny = true
+					if b.Len() > 0 && raw[len(raw)-1] != ' ' && raw[len(raw)-1] != '\n' && raw[len(raw)-1] != '\t' {
+						needSpace = true
+					}
+					i += len(systemReminderCloseTag)
+					continue
 				}
 			}
 		}
-		if matchedCloseEnd < 0 {
-			// Unclosed <system-reminder>: keep the literal tag and continue scanning
-			// so any inner balanced pairs are still handled while unclosed text is preserved.
-			if justStripped {
+		if needSpace && len(stack) == 0 {
+			if text[i] != ' ' && text[i] != '\n' && text[i] != '\t' && text[i] != '\r' {
 				b.WriteByte(' ')
 			}
-			b.WriteString(text[openIdx : openIdx+len(systemReminderOpenTag)])
-			pos = openIdx + len(systemReminderOpenTag)
-			justStripped = false
-			continue
+			needSpace = false
 		}
-		pos = matchedCloseEnd
-		justStripped = b.Len() > 0
+		b.WriteByte(text[i])
+		i++
+	}
+	if !strippedAny && len(stack) == 0 {
+		return text
 	}
 	return strings.TrimSpace(b.String())
 }

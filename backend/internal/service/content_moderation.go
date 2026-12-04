@@ -1043,7 +1043,8 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 				scores := map[string]float64{rule.Category: 1.0}
 				log := s.buildLog(input, cfg, ContentModerationActionKeywordBlock, true, rule.Category, 1.0, scores, keywordText, nil, nil, "")
 				log.MatchedKeyword = rule.ID
-				s.enqueueRecord(input, cfg, log, (ContentModerationInput{Text: keywordText}).Hash(), false, true)
+				// Built-in heuristic rules never trigger auto-ban side effects or global hash poisoning.
+				s.enqueueRecord(input, cfg, log, "", false, false)
 				return &ContentModerationDecision{
 					Allowed:         false,
 					Blocked:         true,
@@ -1068,7 +1069,7 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 			return allow, nil
 		}
 	}
-	content := extractContentModerationInputForAPI(input.Protocol, input.Body)
+	_, content, isMultiTurn := extractContentModerationInputPairForAPI(input.Protocol, input.Body)
 	if content.IsEmpty() {
 		slog.Info("content_moderation.skip_empty_input",
 			"user_id", input.UserID,
@@ -1089,6 +1090,9 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 		"text_runes", len([]rune(content.Text)),
 		"image_count", len(content.Images))
 	hashText := content.Hash()
+	if isMultiTurn {
+		hashText = "ctx-v2:" + hashText
+	}
 	if cfg.PreHashCheckEnabled && s.hashCache != nil {
 		matched, err := s.hashCache.HasFlaggedInputHash(ctx, hashText)
 		if err != nil {
@@ -1411,6 +1415,8 @@ func (s *ContentModerationService) enqueueAsync(input ContentModerationCheckInpu
 	if s.queueDisabled() {
 		return
 	}
+	// Never retain raw request body in the 32K async queue (OOM protection).
+	input.Body = nil
 	task := contentModerationTask{
 		input:      input,
 		content:    content,
@@ -1430,6 +1436,8 @@ func (s *ContentModerationService) enqueueRecord(input ContentModerationCheckInp
 	if log == nil || s.queueDisabled() {
 		return
 	}
+	// Never retain raw request body in the 32K async queue (OOM protection).
+	input.Body = nil
 	accepted, queueSize := s.enqueueTask(cfg, contentModerationTask{
 		input:            input,
 		inputHash:        inputHash,
