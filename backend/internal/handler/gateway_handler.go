@@ -233,6 +233,65 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		return
 	}
 
+	// Anthropic Refusal 3-layer pre-flight protection (must run before security audit
+	// and before upstream account selection; strictly scoped to non-Gemini Anthropic
+	// /v1/messages traffic).
+	preCheckPlatform := ""
+	if forcePlatform, ok := middleware2.GetForcePlatformFromContext(c); ok {
+		preCheckPlatform = forcePlatform
+	} else if resolvedPlatform, ok := service.ResolvedTargetPlatformFromContext(c.Request.Context()); ok {
+		preCheckPlatform = resolvedPlatform
+	} else if apiKey.Group != nil {
+		preCheckPlatform = apiKey.Group.Platform
+	}
+	if preCheckPlatform != service.PlatformGemini {
+		var groupName string
+		if apiKey.Group != nil {
+			groupName = apiKey.Group.Name
+		}
+		var userEmail string
+		if apiKey.User != nil {
+			userEmail = apiKey.User.Email
+		}
+		refusalSessionID := service.ExtractAuthoritativeAnthropicSessionID(c, body)
+		refusalFingerprints := service.ComputeAnthropicRefusalFingerprints(body)
+		if h.contentModerationService != nil {
+			if refusalDecision := h.contentModerationService.CheckAnthropicRefusalLock(c.Request.Context(), service.AnthropicRefusalCheckInput{
+				RequestID:              contentModerationRequestID(c.Request.Context()),
+				UserID:                 subject.UserID,
+				UserEmail:              userEmail,
+				APIKeyID:               apiKey.ID,
+				APIKeyName:             apiKey.Name,
+				GroupID:                apiKey.GroupID,
+				GroupName:              groupName,
+				Endpoint:               GetInboundEndpoint(c),
+				Model:                  clientRequestedModel(c, reqModel),
+				AuthoritativeSessionID: refusalSessionID,
+				Fingerprints:           refusalFingerprints,
+				Body:                   body,
+			}); refusalDecision != nil && refusalDecision.Blocked {
+				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
+				h.errorResponse(c, refusalDecision.StatusCode, refusalDecision.ErrorCode, refusalDecision.Message)
+				return
+			}
+			service.BindAnthropicRefusalContext(c, &service.AnthropicRefusalContext{
+				Service:                h.contentModerationService,
+				RequestID:              contentModerationRequestID(c.Request.Context()),
+				UserID:                 subject.UserID,
+				UserEmail:              userEmail,
+				APIKeyID:               apiKey.ID,
+				APIKeyName:             apiKey.Name,
+				GroupID:                apiKey.GroupID,
+				GroupName:              groupName,
+				Endpoint:               GetInboundEndpoint(c),
+				Model:                  clientRequestedModel(c, reqModel),
+				AuthoritativeSessionID: refusalSessionID,
+				Fingerprints:           refusalFingerprints,
+				Body:                   body,
+			})
+		}
+	}
+
 	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolAnthropicMessages, reqModel, body); decision != nil && !decision.AllowNextStage {
 		h.anthropicSecurityAuditError(c, decision)
 		return
@@ -994,6 +1053,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			}
 
 			if err != nil {
+				// Anthropic refusal forwarded: response already written, never failover or penalize account.
+				var refusalErr *service.AnthropicRefusalForwardedError
+				if errors.As(err, &refusalErr) {
+					return
+				}
 				// Beta policy block: return 400 immediately, no failover
 				var betaBlockedErr *service.BetaBlockedError
 				if errors.As(err, &betaBlockedErr) {

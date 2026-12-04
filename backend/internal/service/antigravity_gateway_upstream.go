@@ -89,6 +89,14 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 	if resp.StatusCode >= 400 {
 		respBody := s.readUpstreamErrorBody(resp)
 
+		if info, ok := NotifyAnthropicRefusalOnErrorBody(ctx, c, respBody, account.ID); ok {
+			MarkResponseCommitted(c)
+			c.Header("Content-Type", resp.Header.Get("Content-Type"))
+			c.Status(resp.StatusCode)
+			_, _ = c.Writer.Write(respBody)
+			return nil, &AnthropicRefusalForwardedError{StatusCode: resp.StatusCode, Category: info.Category}
+		}
+
 		// 429 错误时标记账号限流
 		if resp.StatusCode == http.StatusTooManyRequests {
 			s.handleUpstreamError(ctx, prefix, account, resp.StatusCode, resp.Header, respBody, originalModel, 0, "", false)
@@ -117,7 +125,7 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 		c.Header("X-Accel-Buffering", "no")
 		c.Status(http.StatusOK)
 
-		streamRes := s.streamUpstreamResponse(c, resp, startTime)
+		streamRes := s.streamUpstreamResponseWithAccount(c, resp, account.ID, startTime)
 		usage = streamRes.usage
 		firstTokenMs = streamRes.firstTokenMs
 		clientDisconnect = streamRes.clientDisconnect
@@ -131,6 +139,8 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 		// 提取 usage
 		upstreamResponseModelObserverFromContext(c).ObserveAnthropic(respBody)
 		usage = s.extractClaudeUsage(respBody)
+
+		NotifyAnthropicRefusalOnJSON(ctx, c, respBody, account.ID)
 
 		c.Header("Content-Type", resp.Header.Get("Content-Type"))
 		c.Status(http.StatusOK)
@@ -156,6 +166,10 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 
 // streamUpstreamResponse 透传上游 SSE 流并提取 Claude usage
 func (s *AntigravityGatewayService) streamUpstreamResponse(c *gin.Context, resp *http.Response, startTime time.Time) *antigravityStreamResult {
+	return s.streamUpstreamResponseWithAccount(c, resp, 0, startTime)
+}
+
+func (s *AntigravityGatewayService) streamUpstreamResponseWithAccount(c *gin.Context, resp *http.Response, accountID int64, startTime time.Time) *antigravityStreamResult {
 	usage := &ClaudeUsage{}
 	var firstTokenMs *int
 
@@ -256,7 +270,9 @@ func (s *AntigravityGatewayService) streamUpstreamResponse(c *gin.Context, resp 
 
 			line := ev.line
 			if data, ok := extractAnthropicSSEDataLine(line); ok {
-				upstreamResponseModelObserverFromContext(c).ObserveAnthropic([]byte(strings.TrimSpace(data)))
+				trimmed := strings.TrimSpace(data)
+				upstreamResponseModelObserverFromContext(c).ObserveAnthropic([]byte(trimmed))
+				NotifyAnthropicRefusalOnSSEData(c.Request.Context(), c, trimmed, accountID)
 			}
 
 			// 记录首 token 时间

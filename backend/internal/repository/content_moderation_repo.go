@@ -211,9 +211,11 @@ FROM content_moderation_logs
 WHERE user_id = $1
   AND flagged = TRUE
   AND action <> 'hash_block'
+  AND action <> 'refusal_block'
   AND mode <> 'cyber_log_only'
   AND mode <> 'risk_control_log_only'
   AND ($3::bool IS FALSE OR action <> 'cyber_policy')
+  AND ($3::bool IS FALSE OR action <> 'upstream_refusal')
   AND created_at >= $2
   AND created_at > COALESCE((SELECT at FROM last_auto_ban), '-infinity'::timestamptz)
 `, userID, since, excludeCyberPolicy).Scan(&count)

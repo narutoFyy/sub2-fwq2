@@ -47,7 +47,7 @@ func TestContentModerationCheck_ReminderKeywordModes(t *testing.T) {
 			"prefix":          {texts: []string{"<system-reminder>context</system-reminder> 今晚打老虎"}, wantText: "今晚打老虎", wantHit: true},
 			"suffix":          {texts: []string{"今晚打老虎 <system-reminder>context</system-reminder>"}, wantText: "今晚打老虎", wantHit: true},
 			"separate":        {texts: []string{"<system-reminder>context</system-reminder>", "今晚打老虎"}, wantText: "今晚打老虎", wantHit: true},
-			"unclosed_suffix": {texts: []string{"今晚打老虎 <system-reminder>unclosed"}, wantText: "今晚打老虎", wantHit: true},
+			"unclosed_suffix": {texts: []string{"今晚打老虎 <system-reminder>unclosed"}, wantText: "今晚打老虎 <system-reminder>unclosed", wantHit: true},
 			"multiple_tags":   {texts: []string{"<system-reminder>a</system-reminder>今晚<system-reminder>b</system-reminder>打老虎"}, wantText: "今晚 打老虎", wantHit: true},
 			"inside":          {texts: []string{"<system-reminder>今晚打老虎</system-reminder>"}, wantText: "", wantHit: false},
 		} {

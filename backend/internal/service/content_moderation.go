@@ -992,25 +992,57 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 		return allow, nil
 	}
 	if cfg.Mode == ContentModerationModePreBlock {
-		if cfg.KeywordBlockingMode != ContentModerationKeywordModeAPIOnly && len(cfg.BlockedKeywords) > 0 {
-			keywordText := extractContentModerationKeywordText(input.Protocol, input.Body)
-			if keyword, hit := runtimeSnapshot.matchBlockedKeyword(keywordText); hit {
+		if cfg.KeywordBlockingMode != ContentModerationKeywordModeAPIOnly {
+			keywordText := extractContentModerationBoundedKeywordText(input.Protocol, input.Body)
+			if len(cfg.BlockedKeywords) > 0 {
+				if keyword, hit := runtimeSnapshot.matchBlockedKeyword(keywordText); hit {
+					metricAction := ContentModerationActionKeywordBlock
+					if input.riskControlLogOnly {
+						metricAction = ContentModerationActionAllow
+					}
+					s.recordPreBlockSyncMetric(0, metricAction)
+					slog.Info("content_moderation.keyword_block",
+						"user_id", input.UserID,
+						"api_key_id", input.APIKeyID,
+						"group_id", contentModerationLogGroupID(input.GroupID),
+						"endpoint", input.Endpoint,
+						"protocol", input.Protocol,
+						"keyword_blocking_mode", cfg.KeywordBlockingMode,
+						"keyword", keyword)
+					scores := map[string]float64{contentModerationKeywordCategory: 1.0}
+					log := s.buildLog(input, cfg, ContentModerationActionKeywordBlock, true, contentModerationKeywordCategory, 1.0, scores, keywordText, nil, nil, "")
+					log.MatchedKeyword = keyword
+					s.enqueueRecord(input, cfg, log, (ContentModerationInput{Text: keywordText}).Hash(), false, true)
+					return &ContentModerationDecision{
+						Allowed:         false,
+						Blocked:         true,
+						Flagged:         true,
+						Message:         cfg.BlockMessage,
+						StatusCode:      cfg.BlockStatus,
+						HighestCategory: contentModerationKeywordCategory,
+						HighestScore:    1.0,
+						CategoryScores:  scores,
+						Action:          ContentModerationActionKeywordBlock,
+					}, nil
+				}
+			}
+			if rule, hit := matchBuiltinAntiDistillationRule(keywordText); hit {
 				metricAction := ContentModerationActionKeywordBlock
 				if input.riskControlLogOnly {
 					metricAction = ContentModerationActionAllow
 				}
 				s.recordPreBlockSyncMetric(0, metricAction)
-				slog.Info("content_moderation.keyword_block",
+				slog.Info("content_moderation.builtin_rule_block",
 					"user_id", input.UserID,
 					"api_key_id", input.APIKeyID,
 					"group_id", contentModerationLogGroupID(input.GroupID),
 					"endpoint", input.Endpoint,
 					"protocol", input.Protocol,
-					"keyword_blocking_mode", cfg.KeywordBlockingMode,
-					"keyword", keyword)
-				scores := map[string]float64{contentModerationKeywordCategory: 1.0}
-				log := s.buildLog(input, cfg, ContentModerationActionKeywordBlock, true, contentModerationKeywordCategory, 1.0, scores, keywordText, nil, nil, "")
-				log.MatchedKeyword = keyword
+					"rule_id", rule.ID,
+					"category", rule.Category)
+				scores := map[string]float64{rule.Category: 1.0}
+				log := s.buildLog(input, cfg, ContentModerationActionKeywordBlock, true, rule.Category, 1.0, scores, keywordText, nil, nil, "")
+				log.MatchedKeyword = rule.ID
 				s.enqueueRecord(input, cfg, log, (ContentModerationInput{Text: keywordText}).Hash(), false, true)
 				return &ContentModerationDecision{
 					Allowed:         false,
@@ -1018,7 +1050,7 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 					Flagged:         true,
 					Message:         cfg.BlockMessage,
 					StatusCode:      cfg.BlockStatus,
-					HighestCategory: contentModerationKeywordCategory,
+					HighestCategory: rule.Category,
 					HighestScore:    1.0,
 					CategoryScores:  scores,
 					Action:          ContentModerationActionKeywordBlock,
@@ -1036,7 +1068,7 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 			return allow, nil
 		}
 	}
-	content := ExtractContentModerationInput(input.Protocol, input.Body)
+	content := extractContentModerationInputForAPI(input.Protocol, input.Body)
 	if content.IsEmpty() {
 		slog.Info("content_moderation.skip_empty_input",
 			"user_id", input.UserID,
@@ -2162,6 +2194,8 @@ func (s *ContentModerationService) persistContentModerationLog(ctx context.Conte
 	if applySideEffects {
 		autoBanJustApplied = s.applyFlaggedAccountSideEffects(ctx, cfg, log)
 		s.sendFlaggedNotificationSideEffects(ctx, cfg, log, autoBanJustApplied)
+	} else if log.Action == ContentModerationActionUpstreamRefusal && log.Mode != ContentModerationModeRiskControlLogOnly {
+		s.sendFlaggedNotificationSideEffects(ctx, cfg, log, false)
 	}
 	if s.repo != nil {
 		if err := s.repo.CreateLog(ctx, log); err != nil {

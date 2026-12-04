@@ -12,6 +12,11 @@ import (
 const (
 	systemReminderOpenTag  = "<system-reminder>"
 	systemReminderCloseTag = "</system-reminder>"
+
+	maxKeywordScanBudgetBytes   = 256 * 1024
+	maxKeywordSystemBudgetBytes = 64 * 1024
+	shortFollowUpMaxRunes       = 15
+	shortFollowUpMergedMaxRunes = 3600
 )
 
 func ExtractContentModerationText(protocol string, body []byte) string {
@@ -22,11 +27,104 @@ func ExtractContentModerationInput(protocol string, body []byte) ContentModerati
 	return extractContentModerationInput(protocol, body, true, true)
 }
 
+// extractContentModerationInputForAPI enriches short follow-up user messages
+// (<= 64 runes) with the first and recent user turns so multi-turn attacks
+// cannot bypass OpenAI moderation with a tiny follow-up like "1" or "继续".
+// Agent tool-loop turns where ExtractContentModerationInput returns empty
+// continue to be skipped.
+func extractContentModerationInputForAPI(protocol string, body []byte) ContentModerationInput {
+	out := ExtractContentModerationInput(protocol, body)
+	if out.IsEmpty() {
+		return out
+	}
+	if len([]rune(out.Text)) > shortFollowUpMaxRunes {
+		return out
+	}
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return out
+	}
+	collector := moderationTextCollector{filterReminders: true}
+	var userTurns []string
+	switch protocol {
+	case ContentModerationProtocolAnthropicMessages:
+		userTurns = collector.collectAllAnthropicUserTurns(gjson.GetBytes(body, "messages"))
+	case ContentModerationProtocolOpenAIChat:
+		userTurns = collector.collectAllRoleUserTurns(gjson.GetBytes(body, "messages"), "user")
+	case ContentModerationProtocolOpenAIResponses:
+		userTurns = collector.collectAllResponsesUserTurns(gjson.GetBytes(body, "input"))
+	case ContentModerationProtocolGemini:
+		userTurns = collector.collectAllGeminiUserTurns(gjson.GetBytes(body, "contents"))
+	default:
+		return out
+	}
+	if len(userTurns) < 2 {
+		return out
+	}
+	merged := mergeBoundedUserTurnsForAPI(userTurns, shortFollowUpMergedMaxRunes)
+	if merged == "" {
+		return out
+	}
+	out.Text = normalizeContentModerationText(merged)
+	out.Normalize()
+	return out
+}
+
 // Keyword checks strip client-harness <system-reminder> blocks so normal IDE/agent
 // instructions cannot false-positive on blocked keywords, while keeping full
 // untruncated user text outside those tags.
 func extractContentModerationKeywordText(protocol string, body []byte) string {
 	return extractContentModerationInput(protocol, body, true, false).Text
+}
+
+// extractContentModerationBoundedKeywordText scans top-level system (with
+// <system-reminder> stripped) and all historical user text blocks within a
+// bounded 256 KiB budget, excluding tool_result and assistant/model outputs.
+func extractContentModerationBoundedKeywordText(protocol string, body []byte) string {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return ""
+	}
+	if protocol == ContentModerationProtocolTypeSafeSystemOne {
+		var parts []string
+		moderationTextCollector{}.collectSystemOneInput(body, &parts)
+		joined := normalizeContentModerationText(strings.Join(parts, "\n"))
+		if len(joined) > maxKeywordScanBudgetBytes {
+			return truncateUTF8ByBytes(joined, maxKeywordScanBudgetBytes)
+		}
+		return joined
+	}
+
+	collector := moderationTextCollector{filterReminders: true}
+	var systemParts []string
+	var userTurns []string
+
+	switch protocol {
+	case ContentModerationProtocolAnthropicMessages:
+		collector.collectAnthropicSystem(gjson.GetBytes(body, "system"), &systemParts)
+		collector.collectAnthropicSystemMessages(gjson.GetBytes(body, "messages"), &systemParts)
+		userTurns = collector.collectAllAnthropicUserTurns(gjson.GetBytes(body, "messages"))
+	case ContentModerationProtocolOpenAIChat:
+		collector.collectOpenAISystemMessages(gjson.GetBytes(body, "messages"), &systemParts)
+		userTurns = collector.collectAllRoleUserTurns(gjson.GetBytes(body, "messages"), "user")
+	case ContentModerationProtocolOpenAIResponses:
+		collector.collectContentValue(gjson.GetBytes(body, "instructions"), &systemParts, nil)
+		collector.collectResponsesSystemItems(gjson.GetBytes(body, "input"), &systemParts)
+		userTurns = collector.collectAllResponsesUserTurns(gjson.GetBytes(body, "input"))
+	case ContentModerationProtocolGemini:
+		collector.collectGeminiSystemInstruction(gjson.GetBytes(body, "systemInstruction"), &systemParts)
+		collector.collectGeminiSystemInstruction(gjson.GetBytes(body, "system_instruction"), &systemParts)
+		userTurns = collector.collectAllGeminiUserTurns(gjson.GetBytes(body, "contents"))
+	case ContentModerationProtocolOpenAIImages:
+		collector.addModerationText(&systemParts, gjson.GetBytes(body, "prompt").String())
+	default:
+		collector.collectOpenAISystemMessages(gjson.GetBytes(body, "messages"), &systemParts)
+		collector.collectContentValue(gjson.GetBytes(body, "instructions"), &systemParts, nil)
+		collector.collectGeminiSystemInstruction(gjson.GetBytes(body, "systemInstruction"), &systemParts)
+		userTurns = append(userTurns, collector.collectAllResponsesUserTurns(gjson.GetBytes(body, "input"))...)
+		userTurns = append(userTurns, collector.collectAllRoleUserTurns(gjson.GetBytes(body, "messages"), "user")...)
+		userTurns = append(userTurns, collector.collectAllGeminiUserTurns(gjson.GetBytes(body, "contents"))...)
+	}
+
+	return assembleBoundedKeywordText(systemParts, userTurns, maxKeywordScanBudgetBytes, maxKeywordSystemBudgetBytes)
 }
 
 type moderationTextCollector struct {
@@ -406,37 +504,435 @@ func (collector moderationTextCollector) addModerationText(parts *[]string, text
 }
 
 func stripSystemReminderTags(text string) string {
-	if !strings.Contains(text, systemReminderOpenTag) {
+	if text == "" {
+		return text
+	}
+	lower := strings.ToLower(text)
+	if !strings.Contains(lower, systemReminderOpenTag) {
 		return text
 	}
 	var b strings.Builder
 	b.Grow(len(text))
-	rest := text
-	for len(rest) > 0 {
-		start := strings.Index(rest, systemReminderOpenTag)
-		if start < 0 {
-			if b.Len() > 0 {
+	pos := 0
+	justStripped := false
+	for pos < len(text) {
+		relOpen := strings.Index(lower[pos:], systemReminderOpenTag)
+		if relOpen < 0 {
+			if justStripped && pos < len(text) {
 				b.WriteByte(' ')
 			}
-			b.WriteString(rest)
+			b.WriteString(text[pos:])
 			break
 		}
-		if start > 0 {
-			if b.Len() > 0 {
+		openIdx := pos + relOpen
+		if openIdx > pos {
+			if justStripped {
 				b.WriteByte(' ')
 			}
-			b.WriteString(rest[:start])
+			b.WriteString(text[pos:openIdx])
+			justStripped = false
 		}
-		afterOpen := rest[start+len(systemReminderOpenTag):]
-		end := strings.Index(afterOpen, systemReminderCloseTag)
-		if end < 0 {
-			break
+		// Find matching close tag with nesting depth tracking.
+		// If unclosed, do NOT strip the remainder (prevents unclosed-tag bypass).
+		scan := openIdx + len(systemReminderOpenTag)
+		depth := 1
+		matchedCloseEnd := -1
+		for scan < len(text) && depth > 0 {
+			nextOpen := strings.Index(lower[scan:], systemReminderOpenTag)
+			nextClose := strings.Index(lower[scan:], systemReminderCloseTag)
+			if nextClose < 0 {
+				break
+			}
+			if nextOpen >= 0 && nextOpen < nextClose {
+				depth++
+				scan = scan + nextOpen + len(systemReminderOpenTag)
+			} else {
+				depth--
+				scan = scan + nextClose + len(systemReminderCloseTag)
+				if depth == 0 {
+					matchedCloseEnd = scan
+				}
+			}
 		}
-		rest = afterOpen[end+len(systemReminderCloseTag):]
+		if matchedCloseEnd < 0 {
+			// Unclosed <system-reminder>: keep the literal tag and continue scanning
+			// so any inner balanced pairs are still handled while unclosed text is preserved.
+			if justStripped {
+				b.WriteByte(' ')
+			}
+			b.WriteString(text[openIdx : openIdx+len(systemReminderOpenTag)])
+			pos = openIdx + len(systemReminderOpenTag)
+			justStripped = false
+			continue
+		}
+		pos = matchedCloseEnd
+		justStripped = b.Len() > 0
 	}
 	return strings.TrimSpace(b.String())
 }
 
 func normalizeContentModerationText(text string) string {
 	return strings.Join(strings.Fields(strings.TrimSpace(text)), " ")
+}
+
+func (collector moderationTextCollector) collectAnthropicSystem(system gjson.Result, parts *[]string) {
+	switch {
+	case !system.Exists():
+		return
+	case system.Type == gjson.String:
+		collector.addModerationText(parts, system.String())
+	case system.IsArray():
+		system.ForEach(func(_, item gjson.Result) bool {
+			if item.Type == gjson.String {
+				collector.addModerationText(parts, item.String())
+				return true
+			}
+			if item.IsObject() {
+				typ := strings.ToLower(strings.TrimSpace(item.Get("type").String()))
+				if typ == "" || typ == "text" {
+					collector.addModerationText(parts, item.Get("text").String())
+				}
+			}
+			return true
+		})
+	}
+}
+
+func (collector moderationTextCollector) collectAnthropicSystemMessages(messages gjson.Result, parts *[]string) {
+	if !messages.IsArray() {
+		return
+	}
+	messages.ForEach(func(_, msg gjson.Result) bool {
+		if strings.ToLower(strings.TrimSpace(msg.Get("role").String())) == "system" {
+			collector.collectAnthropicUserContentValue(msg.Get("content"), parts, nil)
+		}
+		return true
+	})
+}
+
+func (collector moderationTextCollector) collectAllAnthropicUserTurns(messages gjson.Result) []string {
+	if !messages.IsArray() {
+		return nil
+	}
+	var turns []string
+	messages.ForEach(func(_, msg gjson.Result) bool {
+		if strings.ToLower(strings.TrimSpace(msg.Get("role").String())) != "user" {
+			return true
+		}
+		var parts []string
+		collector.collectAnthropicUserContentValue(msg.Get("content"), &parts, nil)
+		if joined := normalizeContentModerationText(strings.Join(parts, "\n")); joined != "" {
+			turns = append(turns, joined)
+		}
+		return true
+	})
+	return turns
+}
+
+func (collector moderationTextCollector) collectOpenAISystemMessages(messages gjson.Result, parts *[]string) {
+	if !messages.IsArray() {
+		return
+	}
+	messages.ForEach(func(_, msg gjson.Result) bool {
+		role := strings.ToLower(strings.TrimSpace(msg.Get("role").String()))
+		if role == "system" || role == "developer" {
+			collector.collectContentValue(msg.Get("content"), parts, nil)
+		}
+		return true
+	})
+}
+
+func (collector moderationTextCollector) collectAllRoleUserTurns(messages gjson.Result, role string) []string {
+	if !messages.IsArray() {
+		return nil
+	}
+	var turns []string
+	messages.ForEach(func(_, msg gjson.Result) bool {
+		if strings.ToLower(strings.TrimSpace(msg.Get("role").String())) != role {
+			return true
+		}
+		var parts []string
+		collector.collectContentValue(msg.Get("content"), &parts, nil)
+		if joined := normalizeContentModerationText(strings.Join(parts, "\n")); joined != "" {
+			turns = append(turns, joined)
+		}
+		return true
+	})
+	return turns
+}
+
+func (collector moderationTextCollector) collectResponsesSystemItems(input gjson.Result, parts *[]string) {
+	if !input.IsArray() {
+		return
+	}
+	input.ForEach(func(_, item gjson.Result) bool {
+		role := strings.ToLower(strings.TrimSpace(item.Get("role").String()))
+		if role == "system" || role == "developer" {
+			collector.collectContentValue(item.Get("content"), parts, nil)
+			if item.Get("type").String() == "input_text" || item.Get("text").Exists() {
+				collector.collectContentValue(item, parts, nil)
+			}
+		}
+		return true
+	})
+}
+
+func (collector moderationTextCollector) collectAllResponsesUserTurns(input gjson.Result) []string {
+	switch {
+	case !input.Exists():
+		return nil
+	case input.Type == gjson.String:
+		var parts []string
+		collector.addModerationText(&parts, input.String())
+		if joined := normalizeContentModerationText(strings.Join(parts, "\n")); joined != "" {
+			return []string{joined}
+		}
+		return nil
+	case input.IsArray():
+		var turns []string
+		input.ForEach(func(_, item gjson.Result) bool {
+			if !collector.isResponsesUserTextItem(item) {
+				return true
+			}
+			var parts []string
+			collector.collectContentValue(item.Get("content"), &parts, nil)
+			if item.Get("type").String() == "input_text" || item.Get("text").Exists() {
+				collector.collectContentValue(item, &parts, nil)
+			}
+			if joined := normalizeContentModerationText(strings.Join(parts, "\n")); joined != "" {
+				turns = append(turns, joined)
+			}
+			return true
+		})
+		return turns
+	case input.IsObject():
+		if !collector.isResponsesUserTextItem(input) {
+			return nil
+		}
+		var parts []string
+		collector.collectContentValue(input.Get("content"), &parts, nil)
+		if input.Get("type").String() == "input_text" || input.Get("text").Exists() {
+			collector.collectContentValue(input, &parts, nil)
+		}
+		if joined := normalizeContentModerationText(strings.Join(parts, "\n")); joined != "" {
+			return []string{joined}
+		}
+		return nil
+	}
+	return nil
+}
+
+func (collector moderationTextCollector) collectGeminiSystemInstruction(sys gjson.Result, parts *[]string) {
+	if !sys.Exists() {
+		return
+	}
+	if arr := sys.Get("parts"); arr.IsArray() {
+		arr.ForEach(func(_, part gjson.Result) bool {
+			collector.addModerationText(parts, part.Get("text").String())
+			return true
+		})
+	}
+}
+
+func (collector moderationTextCollector) collectAllGeminiUserTurns(contents gjson.Result) []string {
+	if !contents.IsArray() {
+		return nil
+	}
+	var turns []string
+	contents.ForEach(func(_, item gjson.Result) bool {
+		role := strings.ToLower(strings.TrimSpace(item.Get("role").String()))
+		if role != "" && role != "user" {
+			return true
+		}
+		var parts []string
+		if arr := item.Get("parts"); arr.IsArray() {
+			arr.ForEach(func(_, part gjson.Result) bool {
+				collector.addModerationText(&parts, part.Get("text").String())
+				return true
+			})
+		}
+		if joined := normalizeContentModerationText(strings.Join(parts, "\n")); joined != "" {
+			turns = append(turns, joined)
+		}
+		return true
+	})
+	return turns
+}
+
+func assembleBoundedKeywordText(systemParts []string, userTurns []string, totalBudgetBytes int, systemBudgetBytes int) string {
+	if totalBudgetBytes <= 0 {
+		return ""
+	}
+	var b strings.Builder
+	remaining := totalBudgetBytes
+
+	if len(systemParts) > 0 && systemBudgetBytes > 0 {
+		sysJoined := normalizeContentModerationText(strings.Join(systemParts, "\n"))
+		if sysJoined != "" {
+			if len(sysJoined) > systemBudgetBytes {
+				sysJoined = truncateUTF8ByBytes(sysJoined, systemBudgetBytes)
+			}
+			b.WriteString(sysJoined)
+			remaining -= len(sysJoined)
+		}
+	}
+
+	if len(userTurns) == 0 || remaining <= 1 {
+		return b.String()
+	}
+
+	// Check if all user turns fit within remaining budget.
+	totalUserBytes := 0
+	for i, turn := range userTurns {
+		if i > 0 {
+			totalUserBytes++
+		}
+		totalUserBytes += len(turn)
+	}
+	if b.Len() > 0 {
+		totalUserBytes++ // leading newline/space
+	}
+	if totalUserBytes <= remaining {
+		for _, turn := range userTurns {
+			if b.Len() > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(turn)
+		}
+		return b.String()
+	}
+
+	// Oversized request: split remaining budget 50/50 between head user turns and tail user turns.
+	if b.Len() > 0 {
+		b.WriteByte('\n')
+		remaining--
+	}
+	headBudget := remaining / 2
+	tailBudget := remaining - headBudget - 1 // reserve 1 byte for separator
+
+	var headBuilder strings.Builder
+	headIdx := 0
+	for headIdx < len(userTurns) && headBuilder.Len() < headBudget {
+		turn := userTurns[headIdx]
+		need := len(turn)
+		if headBuilder.Len() > 0 {
+			need++
+		}
+		if headBuilder.Len()+need <= headBudget {
+			if headBuilder.Len() > 0 {
+				headBuilder.WriteByte('\n')
+			}
+			headBuilder.WriteString(turn)
+			headIdx++
+		} else {
+			avail := headBudget - headBuilder.Len()
+			if headBuilder.Len() > 0 {
+				avail--
+			}
+			if avail > 0 {
+				if headBuilder.Len() > 0 {
+					headBuilder.WriteByte('\n')
+				}
+				headBuilder.WriteString(truncateUTF8ByBytes(turn, avail))
+			}
+			break
+		}
+	}
+
+	var tailParts []string
+	tailBytes := 0
+	for i := len(userTurns) - 1; i >= headIdx && tailBytes < tailBudget; i-- {
+		turn := userTurns[i]
+		need := len(turn)
+		if len(tailParts) > 0 {
+			need++
+		}
+		if tailBytes+need <= tailBudget {
+			tailParts = append(tailParts, turn)
+			tailBytes += need
+		} else {
+			avail := tailBudget - tailBytes
+			if len(tailParts) > 0 {
+				avail--
+			}
+			if avail > 0 {
+				tailParts = append(tailParts, tailUTF8ByBytes(turn, avail))
+			}
+			break
+		}
+	}
+	// Reverse tailParts so they appear in chronological order.
+	for i, j := 0, len(tailParts)-1; i < j; i, j = i+1, j-1 {
+		tailParts[i], tailParts[j] = tailParts[j], tailParts[i]
+	}
+
+	b.WriteString(headBuilder.String())
+	if len(tailParts) > 0 {
+		if headBuilder.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(strings.Join(tailParts, "\n"))
+	}
+	return b.String()
+}
+
+func mergeBoundedUserTurnsForAPI(userTurns []string, maxRunes int) string {
+	if len(userTurns) == 0 || maxRunes <= 0 {
+		return ""
+	}
+	if len(userTurns) == 1 {
+		return trimModerationInputRunes(userTurns[0], maxRunes)
+	}
+	// Always include the first user turn and the latest user turn, then fill
+	// backwards from recent turns while staying within maxRunes.
+	first := trimModerationInputRunes(userTurns[0], maxRunes/2)
+	latest := trimModerationInputRunes(userTurns[len(userTurns)-1], maxRunes/2)
+	usedRunes := len([]rune(first)) + len([]rune(latest)) + 1
+
+	var middle []string
+	for i := len(userTurns) - 2; i >= 1; i-- {
+		r := len([]rune(userTurns[i])) + 1
+		if usedRunes+r > maxRunes {
+			break
+		}
+		middle = append(middle, userTurns[i])
+		usedRunes += r
+	}
+	for i, j := 0, len(middle)-1; i < j; i, j = i+1, j-1 {
+		middle[i], middle[j] = middle[j], middle[i]
+	}
+
+	out := make([]string, 0, len(middle)+2)
+	out = append(out, first)
+	out = append(out, middle...)
+	out = append(out, latest)
+	return strings.Join(out, "\n")
+}
+
+func truncateUTF8ByBytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || s == "" {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && (s[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	return s[:cut]
+}
+
+func tailUTF8ByBytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || s == "" {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	start := len(s) - maxBytes
+	for start < len(s) && (s[start]&0xC0) == 0x80 {
+		start++
+	}
+	return s[start:]
 }

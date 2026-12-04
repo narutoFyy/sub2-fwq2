@@ -122,6 +122,11 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		}
 
 		// 透传分支禁止 400 请求体降级重试（该重试会改写请求体）
+		if resp.StatusCode >= 400 {
+			if refusalErr, handled := s.handleAnthropicRefusalErrorIfPresent(ctx, resp, c, account); handled {
+				return nil, refusalErr
+			}
+		}
 		if resp.StatusCode >= 400 && resp.StatusCode != 400 && s.shouldRetryUpstreamError(account, resp.StatusCode) {
 			if attempt < maxRetryAttempts {
 				elapsed := time.Since(retryStart)
@@ -176,6 +181,11 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode >= 400 {
+		if refusalErr, handled := s.handleAnthropicRefusalErrorIfPresent(ctx, resp, c, account); handled {
+			return nil, refusalErr
+		}
+	}
 	if resp.StatusCode >= 400 && s.shouldRetryUpstreamError(account, resp.StatusCode) {
 		if s.shouldFailoverUpstreamError(resp.StatusCode) {
 			respBody, _ := s.readUpstreamErrorBody(resp)
@@ -547,6 +557,9 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 			if data, ok := extractAnthropicSSEDataLine(line); ok {
 				trimmed := strings.TrimSpace(data)
 				observer.ObserveAnthropic([]byte(trimmed))
+				if account != nil && account.Platform == PlatformAnthropic {
+					NotifyAnthropicRefusalOnSSEData(ctx, c, trimmed, account.ID)
+				}
 				if anthropicStreamEventIsTerminal("", trimmed) {
 					sawTerminalEvent = true
 				}
@@ -856,6 +869,9 @@ func (s *GatewayService) handleNonStreamingResponseAnthropicAPIKeyPassthrough(
 	}
 	body = restoreCompositeClientModel(ctx, body)
 	body = reverseToolNamesIfPresent(c, body)
+	if account != nil && account.Platform == PlatformAnthropic {
+		NotifyAnthropicRefusalOnJSON(ctx, c, body, account.ID)
+	}
 	c.Data(resp.StatusCode, contentType, body)
 	return usage, nil
 }

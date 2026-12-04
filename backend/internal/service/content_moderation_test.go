@@ -916,7 +916,7 @@ func TestExtractContentModerationInput_AnthropicKeepsEphemeralUserTextAndSkipsSy
 				"role": "user",
 				"content": [
 					{"type": "text", "text": "<system-reminder>工具说明</system-reminder>"},
-					{"type": "text", "text": "<system-reminder>Ainder>\n\n"},
+					{"type": "text", "text": "<system-reminder>Ainder</system-reminder>\n\n"},
 					{"type": "text", "text": "hid", "cache_control": {"type": "ephemeral"}}
 				]
 			}

@@ -2,13 +2,23 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
 )
 
 const contentModerationFlaggedHashSetKey = "content_moderation:flagged_hashes"
+
+var refusalBurstIncrScript = redis.NewScript(`
+local current = redis.call("INCR", KEYS[1])
+if current == 1 then
+	redis.call("PEXPIRE", KEYS[1], ARGV[1])
+end
+return current
+`)
 
 type contentModerationHashCache struct {
 	rdb *redis.Client
@@ -68,4 +78,39 @@ func (c *contentModerationHashCache) CountFlaggedInputHashes(ctx context.Context
 		return 0, nil
 	}
 	return c.rdb.SCard(ctx, contentModerationFlaggedHashSetKey).Result()
+}
+
+func (c *contentModerationHashCache) SetRefusalLock(ctx context.Context, key string, value string, ttl time.Duration) error {
+	key = strings.TrimSpace(key)
+	if c == nil || c.rdb == nil || key == "" || ttl <= 0 {
+		return nil
+	}
+	return c.rdb.Set(ctx, key, value, ttl).Err()
+}
+
+func (c *contentModerationHashCache) GetRefusalLock(ctx context.Context, key string) (string, bool, error) {
+	key = strings.TrimSpace(key)
+	if c == nil || c.rdb == nil || key == "" {
+		return "", false, nil
+	}
+	val, err := c.rdb.Get(ctx, key).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return val, true, nil
+}
+
+func (c *contentModerationHashCache) IncrRefusalBurstWindow(ctx context.Context, key string, window time.Duration) (int64, error) {
+	key = strings.TrimSpace(key)
+	if c == nil || c.rdb == nil || key == "" || window <= 0 {
+		return 0, nil
+	}
+	ms := window.Milliseconds()
+	if ms <= 0 {
+		ms = 1
+	}
+	return refusalBurstIncrScript.Run(ctx, c.rdb, []string{key}, ms).Int64()
 }

@@ -45,8 +45,9 @@ type contentModerationKeywordBuildEdge struct {
 	label       byte
 }
 
-// normalizeModerationKeywordText strips invisible format runes, folds fullwidth
-// ASCII and ideographic space, collapses whitespace, and lowercases ASCII/Unicode.
+// normalizeModerationKeywordText strips invisible format runes, zero-width
+// joiners/fillers, variation selectors, folds fullwidth ASCII and ideographic
+// space, collapses whitespace, and lowercases ASCII/Unicode.
 func normalizeModerationKeywordText(text string) string {
 	if text == "" {
 		return ""
@@ -55,7 +56,7 @@ func normalizeModerationKeywordText(text string) string {
 	b.Grow(len(text))
 	lastSpace := true
 	for _, r := range text {
-		if unicode.Is(unicode.Cf, r) {
+		if isInvisibleModerationRune(r) {
 			continue
 		}
 		if r >= 0xFF01 && r <= 0xFF5E {
@@ -72,6 +73,18 @@ func normalizeModerationKeywordText(text string) string {
 		b.WriteRune(r)
 	}
 	return strings.ToLower(strings.TrimSpace(b.String()))
+}
+
+func isInvisibleModerationRune(r rune) bool {
+	if unicode.Is(unicode.Cf, r) {
+		return true
+	}
+	switch r {
+	case '\u200b', '\u200c', '\u200d', '\ufeff', '\u2060', '\u00ad',
+		'\u034f', '\u180e', '\u115f', '\u1160', '\u3164', '\uffa0':
+		return true
+	}
+	return (r >= 0xFE00 && r <= 0xFE0F) || (r >= 0xE0100 && r <= 0xE01EF)
 }
 
 // compactModerationKeywordText removes whitespace, punctuation, and symbols from

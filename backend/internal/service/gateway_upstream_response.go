@@ -414,7 +414,19 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 		Detail:             upstreamDetail,
 	})
 
-	// 处理上游错误，标记账号状态
+	// 处理上游错误，标记账号状态（Anthropic refusal 属于输入内容问题，绝不惩罚上游账号）
+	if account != nil && account.Platform == PlatformAnthropic {
+		if info, ok := NotifyAnthropicRefusalOnErrorBody(ctx, c, body, account.ID); ok {
+			MarkResponseCommitted(c)
+			contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
+			if contentType == "" {
+				contentType = "application/json"
+			}
+			c.Data(resp.StatusCode, contentType, body)
+			return nil, &AnthropicRefusalForwardedError{StatusCode: resp.StatusCode, Category: info.Category}
+		}
+	}
+
 	shouldDisable := false
 	if s.rateLimitService != nil {
 		if len(requestedModel) > 0 {
@@ -1028,6 +1040,9 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			}
 		}
 		if eventType == "message_delta" {
+			if account != nil && account.Platform == PlatformAnthropic {
+				NotifyAnthropicRefusalOnSSEData(ctx, c, dataLine, account.ID)
+			}
 			if u, ok := event["usage"].(map[string]any); ok {
 				eventChanged = reconcileCachedTokens(u) || eventChanged
 			}
@@ -1659,6 +1674,10 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 
 	body = reverseToolNamesIfPresent(c, body)
 
+	if account != nil && account.Platform == PlatformAnthropic {
+		NotifyAnthropicRefusalOnJSON(ctx, c, body, account.ID)
+	}
+
 	// 写入响应
 	c.Data(resp.StatusCode, contentType, body)
 
@@ -1694,4 +1713,40 @@ func reconcileCachedTokens(usage map[string]any) bool {
 	}
 	usage["cache_read_input_tokens"] = cached
 	return true
+}
+
+// handleAnthropicRefusalErrorIfPresent checks a non-200 Anthropic upstream
+// response for explicit refusal signatures before any retry, failover, or
+// account penalty is applied. When detected, it synchronously persists refusal
+// locks, forwards the upstream response, and returns true so callers abort
+// retry/failover immediately.
+func (s *GatewayService) handleAnthropicRefusalErrorIfPresent(
+	ctx context.Context,
+	resp *http.Response,
+	c *gin.Context,
+	account *Account,
+) (error, bool) {
+	if resp == nil || resp.StatusCode < 400 || account == nil || account.Platform != PlatformAnthropic {
+		return nil, false
+	}
+	respBody, _ := s.readUpstreamErrorBody(resp)
+	_ = resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(respBody))
+
+	info, ok := NotifyAnthropicRefusalOnErrorBody(ctx, c, respBody, account.ID)
+	if !ok {
+		return nil, false
+	}
+	MarkResponseCommitted(c)
+	if c != nil {
+		contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
+		if contentType == "" {
+			contentType = "application/json"
+		}
+		c.Data(resp.StatusCode, contentType, respBody)
+	}
+	return &AnthropicRefusalForwardedError{
+		StatusCode: resp.StatusCode,
+		Category:   info.Category,
+	}, true
 }
