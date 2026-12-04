@@ -755,6 +755,9 @@ func DetectAnthropicRefusalFromErrorBody(body []byte) (AnthropicRefusalInfo, boo
 				Category    string `json:"category"`
 				Explanation string `json:"explanation"`
 			} `json:"stop_details"`
+			Details struct {
+				ErrorCode string `json:"error_code"`
+			} `json:"details"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -769,6 +772,9 @@ func DetectAnthropicRefusalFromErrorBody(body []byte) (AnthropicRefusalInfo, boo
 	if errCode == "" {
 		errCode = strings.ToLower(strings.TrimSpace(payload.Code))
 	}
+	if errCode == "" {
+		errCode = strings.ToLower(strings.TrimSpace(payload.Error.Details.ErrorCode))
+	}
 	errMsg := strings.TrimSpace(payload.Error.Message)
 	if errMsg == "" {
 		errMsg = strings.TrimSpace(payload.Message)
@@ -777,7 +783,7 @@ func DetectAnthropicRefusalFromErrorBody(body []byte) (AnthropicRefusalInfo, boo
 
 	// 1. Intermediary local circuit-breaker error (e.g. yfAPI local refusal lock).
 	switch errCode {
-	case "refusal_session_blocked", "anthropic_refusal_blocked", "session_blocked_by_refusal_policy":
+	case "claude_refusal_circuit_open", "refusal_session_blocked", "anthropic_refusal_blocked", "session_blocked_by_refusal_policy":
 		return AnthropicRefusalInfo{
 			Category:            "refusal",
 			Explanation:         errMsg,

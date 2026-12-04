@@ -433,6 +433,19 @@ func TestRefusalDetection_StrictParsingEscapesAndCategories(t *testing.T) {
 	require.Equal(t, "sess-abc", ExtractAuthoritativeAnthropicSessionID(nil, []byte(`{"metadata":{"user_id":"{\"device_id\":\"d1\",\"session_id\":\"sess-abc\"}"}}`)))
 }
 
+func TestRefusalDetection_YFAPISessionCircuit400(t *testing.T) {
+	body := []byte(`{"type":"error","error":{"type":"invalid_request_error","message":"claude_refusal_circuit_open: This conversation was blocked locally by yfAPI refusal protection because it previously triggered Anthropic's refusal policy. Please start a new compliant conversation.","details":{"error_code":"claude_refusal_circuit_open"}}}`)
+	info, ok := DetectAnthropicRefusalFromErrorBody(body)
+	require.True(t, ok)
+	require.True(t, info.IsIntermediaryBlock)
+}
+
+func TestRefusalDetection_YFAPICredentialCooldown503(t *testing.T) {
+	body := []byte(`{"type":"error","error":{"type":"api_error","message":"claude_credential_refusal_cooldown: Selected credential is in refusal protection cooldown","details":{"error_code":"claude_credential_refusal_cooldown"}}}`)
+	_, ok := DetectAnthropicRefusalFromErrorBody(body)
+	require.False(t, ok)
+}
+
 func TestRefusalPolicy_ConcurrentRace(t *testing.T) {
 	lockCache := newMemoryRefusalLockCache()
 	svc := NewContentModerationService(refusalActiveSettings(), nil, lockCache, nil, nil, nil, nil, nil)
