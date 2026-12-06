@@ -369,6 +369,12 @@ func resToChatHandleCompleted(evt *ResponsesStreamEvent, state *ResponsesEventTo
 		state.Usage = chatUsageFromResponsesUsage(evt.Usage)
 	}
 	if evt.Response != nil {
+		if !state.SentRole && evt.Response.ID != "" {
+			state.ID = evt.Response.ID
+		}
+		if state.Model == "" && evt.Response.Model != "" {
+			state.Model = evt.Response.Model
+		}
 		if evt.Response.Usage != nil {
 			state.Usage = chatUsageFromResponsesUsage(evt.Response.Usage)
 		}
@@ -474,7 +480,16 @@ func completionDetailsFromResponses(src *ResponsesOutputTokensDetails) *ChatToke
 	}
 }
 
+func ensureChatAssistantRole(state *ResponsesEventToChatState, delta *ChatDelta) {
+	if state == nil || delta == nil || state.SentRole {
+		return
+	}
+	state.SentRole = true
+	delta.Role = "assistant"
+}
+
 func makeChatDeltaChunk(state *ResponsesEventToChatState, delta ChatDelta) ChatCompletionsChunk {
+	ensureChatAssistantRole(state, &delta)
 	return ChatCompletionsChunk{
 		ID:          state.ID,
 		Object:      "chat.completion.chunk",
@@ -491,6 +506,8 @@ func makeChatDeltaChunk(state *ResponsesEventToChatState, delta ChatDelta) ChatC
 
 func makeChatFinishChunk(state *ResponsesEventToChatState, finishReason string) ChatCompletionsChunk {
 	empty := ""
+	delta := ChatDelta{Content: &empty}
+	ensureChatAssistantRole(state, &delta)
 	return ChatCompletionsChunk{
 		ID:          state.ID,
 		Object:      "chat.completion.chunk",
@@ -499,7 +516,7 @@ func makeChatFinishChunk(state *ResponsesEventToChatState, finishReason string) 
 		ServiceTier: state.ServiceTier,
 		Choices: []ChatChunkChoice{{
 			Index:        0,
-			Delta:        ChatDelta{Content: &empty},
+			Delta:        delta,
 			FinishReason: &finishReason,
 		}},
 	}

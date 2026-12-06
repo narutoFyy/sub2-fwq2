@@ -998,7 +998,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					}
 					// openAIForwardMayFailover 已确认写出的字节不含语义输出，
 					// 但重试耗尽时仍须按已提交的 SSE 响应返回流内错误。
-					if c.Writer.Written() {
+					if c.Writer.Written() || service.IsOpenAISSECommitted(c) {
 						streamStarted = true
 					}
 					if failoverErr.ShouldReportAccountScheduleFailure() {
@@ -3705,6 +3705,12 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		h.handleFailoverExhaustedSimple(c, http.StatusBadGateway, streamStarted)
 		return
 	}
+	if service.StopOpenAICompactSSEKeepaliveCommitted(c) || service.IsOpenAISSECommitted(c) {
+		streamStarted = true
+	}
+	if service.IsOpenAISSETerminalErrorDelivered(c) {
+		return
+	}
 	if failoverErr.Reason == service.OpenAIAlphaSearchRejectedReason && !streamStarted {
 		h.gatewayService.WriteAlphaSearchResponse(c, failoverErr.StatusCode, failoverErr.ResponseHeaders, failoverErr.ResponseBody)
 		return
@@ -3924,10 +3930,17 @@ func (h *OpenAIGatewayHandler) handleStreamingAwareErrorWithCode(
 ) {
 	// body-signal compact 心跳可能已把响应头提交为 200：先停心跳（建立
 	// happens-before，接管 ResponseWriter），并升级为流内错误处理。
-	if service.StopOpenAICompactSSEKeepaliveCommitted(c) {
+	if service.StopOpenAICompactSSEKeepaliveCommitted(c) || service.IsOpenAISSECommitted(c) {
+		streamStarted = true
+	} else if c != nil && c.Writer != nil && c.Writer.Written() &&
+		strings.Contains(strings.ToLower(c.Writer.Header().Get("Content-Type")), "text/event-stream") {
 		streamStarted = true
 	}
 	if streamStarted {
+		if service.IsOpenAISSETerminalErrorDelivered(c) {
+			return
+		}
+		code = service.SanitizeOpenAICapacityShedClientCode(code)
 		if countTowardsSLA {
 			service.MarkOpsStreamFailure(c, errType, code, message, status)
 		} else {
@@ -3945,6 +3958,9 @@ func (h *OpenAIGatewayHandler) handleStreamingAwareErrorWithCode(
 		// Stream already started, send error as SSE event then close
 		flusher, ok := c.Writer.(http.Flusher)
 		if ok {
+			service.MarkResponseCommitted(c)
+			service.MarkOpenAISSECommitted(c)
+			service.MarkOpenAISSETerminalErrorDelivered(c)
 			errorObject := gin.H{"type": errType, "message": message}
 			if code != "" {
 				errorObject["code"] = code
@@ -3965,11 +3981,13 @@ func (h *OpenAIGatewayHandler) handleStreamingAwareErrorWithCode(
 		return
 	}
 
+	service.ClearUncommittedOpenAISSEHeaders(c)
 	// Normal case: return JSON response with proper status code
 	if code == "" {
 		h.errorResponse(c, status, errType, message)
 		return
 	}
+	service.MarkResponseCommitted(c)
 	c.JSON(status, gin.H{"error": gin.H{
 		"type": errType, "code": code, "message": message,
 	}})
@@ -3977,10 +3995,10 @@ func (h *OpenAIGatewayHandler) handleStreamingAwareErrorWithCode(
 
 func (h *OpenAIGatewayHandler) ensureOpenAIStreamReadErrorResponse(c *gin.Context, err error, streamStarted bool) bool {
 	code, message, ok := service.OpenAIUpstreamStreamReadErrorDetails(err)
-	if !ok || c == nil || c.Writer == nil || service.IsResponseCommitted(c) {
+	if !ok || c == nil || c.Writer == nil || service.IsResponseCommitted(c) || service.IsOpenAISSETerminalErrorDelivered(c) {
 		return false
 	}
-	if c.Writer.Written() {
+	if c.Writer.Written() || service.IsOpenAISSECommitted(c) {
 		streamStarted = true
 	}
 	h.handleStreamingAwareErrorWithCode(
@@ -3991,7 +4009,7 @@ func (h *OpenAIGatewayHandler) ensureOpenAIStreamReadErrorResponse(c *gin.Contex
 
 // ensureForwardErrorResponse 在 Forward 返回错误但尚未写响应时补写统一错误响应。
 func (h *OpenAIGatewayHandler) ensureForwardErrorResponse(c *gin.Context, streamStarted bool) bool {
-	if c == nil || c.Writer == nil {
+	if c == nil || c.Writer == nil || service.IsOpenAISSETerminalErrorDelivered(c) {
 		return false
 	}
 	if c.Request != nil && errors.Is(c.Request.Context().Err(), context.Canceled) {
@@ -4000,7 +4018,8 @@ func (h *OpenAIGatewayHandler) ensureForwardErrorResponse(c *gin.Context, stream
 	}
 	// 先停 compact 心跳再读 Writer 状态，避免与心跳 goroutine 竞争。
 	compactKeepaliveCommitted := service.StopOpenAICompactSSEKeepaliveCommitted(c)
-	if compactKeepaliveCommitted {
+	sseCommitted := service.IsOpenAISSECommitted(c)
+	if compactKeepaliveCommitted || sseCommitted {
 		streamStarted = true
 	}
 	imageKeepalivePresent := service.OpenAIImagesJSONKeepalivePresent(c)
@@ -4051,6 +4070,9 @@ func openAIForwardErrorAlreadyCommunicated(c *gin.Context, writerSizeBeforeForwa
 	if err == nil || c == nil || c.Writer == nil {
 		return false
 	}
+	if service.IsOpenAISSETerminalErrorDelivered(c) {
+		return true
+	}
 	// 与快照同口径：排除 compact 心跳字节，避免"仅心跳写出"被误判为
 	// 响应已写出（#3887）。
 	if service.OpenAICompactKeepaliveAdjustedWrittenSize(c) == writerSizeBeforeForward ||
@@ -4079,7 +4101,7 @@ func openAIForwardErrorAlreadyCommunicated(c *gin.Context, writerSizeBeforeForwa
 }
 
 func openAIForwardMayFailover(c *gin.Context, writerSizeBeforeForward int, failoverErr *service.UpstreamFailoverError) bool {
-	if c == nil || c.Writer == nil {
+	if c == nil || c.Writer == nil || service.IsOpenAISSETerminalErrorDelivered(c) {
 		return false
 	}
 	if service.OpenAICompactKeepaliveAdjustedWrittenSize(c) == writerSizeBeforeForward {
@@ -4108,14 +4130,14 @@ func openAIFirstOutputFailoverExhausted(failoverErr *service.UpstreamFailoverErr
 
 // errorResponse returns OpenAI API format error response
 func (h *OpenAIGatewayHandler) errorResponse(c *gin.Context, status int, errType, message string) {
-	// body-signal compact 心跳可能已把响应头提交为 200：JSON 错误体会与已
-	// 提交的 SSE 流交错，必须降级为 response.failed 终止事件（#3887）。
-	if service.StopOpenAICompactSSEKeepaliveCommitted(c) {
-		service.MarkOpsStreamError(c, errType, message, status)
-		if writeResponsesFailedSSE(c, errType, "", message) {
-			return
-		}
+	// body-signal compact 心跳或 SSE 心跳可能已把响应头提交为 200：JSON 错误体会与已
+	// 提交的 SSE 流交错，必须降级为合法 SSE 终止帧（#3887）。
+	if service.StopOpenAICompactSSEKeepaliveCommitted(c) || service.IsOpenAISSECommitted(c) {
+		h.handleStreamingAwareError(c, status, errType, message, true)
+		return
 	}
+	service.ClearUncommittedOpenAISSEHeaders(c)
+	service.MarkResponseCommitted(c)
 	c.JSON(status, gin.H{
 		"error": gin.H{
 			"type":    errType,
@@ -4443,12 +4465,21 @@ func (h *OpenAIGatewayHandler) rejectIfCyberSessionBlocked(c *gin.Context, apiKe
 	// body-signal compact 心跳可能已把响应头提交为 200（cyber 检查在用户槽位
 	// 长等待之后执行）：以 response.failed 终止事件回传；未提交时停拍后照常
 	// 写 JSON（#3887）。
-	if service.StopOpenAICompactSSEKeepaliveCommitted(c) {
+	if service.StopOpenAICompactSSEKeepaliveCommitted(c) || service.IsOpenAISSECommitted(c) {
 		service.MarkOpsStreamError(c, "permission_error", cyberSessionBlockedClientMsg, http.StatusForbidden)
-		if writeResponsesFailedSSE(c, "permission_error", "", cyberSessionBlockedClientMsg) {
-			h.enqueueCyberSessionBlockedOpsEntry(c, apiKey, model, key)
-			return true
+		switch format {
+		case cyberBlockFormatChat:
+			service.WriteOpenAIChatCompletionsSSEError(c, http.StatusForbidden, "permission_error", "session_blocked_by_cyber_policy", "", cyberSessionBlockedClientMsg)
+		case cyberBlockFormatAnthropic:
+			service.MarkResponseCommitted(c)
+			service.MarkOpenAISSECommitted(c)
+			service.MarkOpenAISSETerminalErrorDelivered(c)
+			h.anthropicStreamingAwareError(c, http.StatusForbidden, "permission_error", cyberSessionBlockedClientMsg, true)
+		default:
+			writeResponsesFailedSSE(c, "permission_error", "", cyberSessionBlockedClientMsg)
 		}
+		h.enqueueCyberSessionBlockedOpsEntry(c, apiKey, model, key)
+		return true
 	}
 	switch format {
 	case cyberBlockFormatAnthropic:

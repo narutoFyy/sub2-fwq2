@@ -88,6 +88,7 @@ func writeOpenAICompactSSEBridge(c *gin.Context, statusCode int, finalResponse [
 	}
 	_, _ = c.Writer.Write(payload)
 	c.Writer.Flush()
+	MarkOpenAISSECommitted(c)
 	return true
 }
 
@@ -133,9 +134,15 @@ func writeOpenAICompactSSEFailureWithCode(c *gin.Context, statusCode int, code, 
 }
 
 func writeOpenAICompactSSEFailureEvent(c *gin.Context, statusCode int, opsErrType, code, message string) {
-	if c == nil {
+	if c == nil || c.Writer == nil {
 		return
 	}
+	if IsOpenAISSETerminalErrorDelivered(c) {
+		return
+	}
+	MarkResponseCommitted(c)
+	MarkOpenAISSECommitted(c)
+	MarkOpenAISSETerminalErrorDelivered(c)
 	MarkOpsStreamError(c, opsErrType, message, statusCode)
 	model := ""
 	if c.Request != nil {

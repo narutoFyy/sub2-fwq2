@@ -554,19 +554,29 @@ func TestOpenAINativeFirstOutputEOFDispatchesTerminalEventWithoutBlankLine(t *te
 	require.Equal(t, "17", rec.Result().Header.Get("X-Ratelimit-Remaining-Requests"))
 }
 
-func TestOpenAINativeFirstOutputStageOverflowFailsOverWithoutAttemptBytes(t *testing.T) {
+func TestOpenAINativeFirstOutputStageOverflowFlushesAtBoundaryAndLocksOutput(t *testing.T) {
 	cfg := &config.Config{Gateway: config.GatewayConfig{
 		OpenAIFirstOutputTimeoutSeconds: 30,
 		MaxLineSize:                     2 * 1024 * 1024,
 	}}
 	svc := &OpenAIGatewayService{cfg: cfg, responseHeaderFilter: compileResponseHeaderFilter(cfg)}
 	const lineSize = 1024*1024 - 256
-	// Complete metadata events stay staged until visible output arrives. Each
-	// event fits the transport cap; their cumulative size exceeds the stage cap.
-	prefix := `data: {"type":"response.in_progress","response":{"id":"resp_staged","padding":"`
-	suffix := `"}}`
-	line := prefix + strings.Repeat("x", lineSize-len(prefix)-len(suffix)) + suffix
-	body := strings.Repeat(line+"\n\n", 9)
+	// 9 valid pre-output metadata events exceed the 8 MiB stage budget cumulatively,
+	// so staged completed events flush sequentially at the complete SSE boundary,
+	// lock clientOutputStarted, and deliver the 9th event + text delta + completion.
+	var sb strings.Builder
+	for i := 0; i < 9; i++ {
+		prefix := fmt.Sprintf(`data: {"type":"response.in_progress","seq":%d,"response":{"id":"resp_staged","padding":"`, i)
+		suffix := `"}}`
+		padLen := lineSize - len(prefix) - len(suffix)
+		sb.WriteString(prefix)
+		sb.WriteString(strings.Repeat("x", padLen))
+		sb.WriteString(suffix)
+		sb.WriteString("\n\n")
+	}
+	sb.WriteString("data: {\"type\":\"response.output_text.delta\",\"delta\":\"after_boundary_flush\"}\n\n")
+	sb.WriteString("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_staged\",\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":4}}}\n\n")
+
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
@@ -576,19 +586,31 @@ func TestOpenAINativeFirstOutputStageOverflowFailsOverWithoutAttemptBytes(t *tes
 			"X-Request-Id":                   []string{"request-overflow"},
 			"X-Ratelimit-Remaining-Requests": []string{"1"},
 		},
-		Body: io.NopCloser(strings.NewReader(body)),
+		Body: io.NopCloser(strings.NewReader(sb.String())),
 	}
 
-	_, err := svc.handleStreamingResponse(c.Request.Context(), resp, c, &Account{ID: 1, Platform: PlatformOpenAI}, time.Now(), "model", "model")
+	result, err := svc.handleStreamingResponse(c.Request.Context(), resp, c, &Account{ID: 1, Platform: PlatformOpenAI}, time.Now(), "model", "model")
 
-	var failoverErr *UpstreamFailoverError
-	require.ErrorAs(t, err, &failoverErr)
-	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
-	require.True(t, failoverErr.SafeToFailoverAfterWrite)
-	require.Contains(t, string(failoverErr.ResponseBody), "staging limit exceeded")
-	require.Empty(t, rec.Body.String())
-	require.Empty(t, rec.Header().Values("X-Request-Id"))
-	require.Empty(t, rec.Header().Values("X-Ratelimit-Remaining-Requests"))
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.NotNil(t, result.usage)
+	require.Equal(t, 10, result.usage.InputTokens)
+	require.Equal(t, 4, result.usage.OutputTokens)
+
+	body := rec.Body.String()
+	lastPos := -1
+	for i := 0; i < 9; i++ {
+		marker := fmt.Sprintf(`"seq":%d`, i)
+		pos := strings.Index(body, marker)
+		require.Greater(t, pos, lastPos, "staged event %d missing or out of order", i)
+		lastPos = pos
+	}
+	deltaPos := strings.Index(body, `"after_boundary_flush"`)
+	require.Greater(t, deltaPos, lastPos)
+	completedPos := strings.Index(body, `"type":"response.completed"`)
+	require.Greater(t, completedPos, deltaPos)
+	require.Equal(t, "request-overflow", rec.Result().Header.Get("X-Request-Id"))
+	require.Equal(t, "1", rec.Result().Header.Get("X-Ratelimit-Remaining-Requests"))
 }
 
 func TestOpenAINativeFirstOutputEventLimitFailsOverWithoutAttemptBytes(t *testing.T) {

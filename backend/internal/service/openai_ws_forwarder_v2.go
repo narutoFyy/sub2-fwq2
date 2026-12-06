@@ -732,12 +732,7 @@ readLoop:
 				emitStreamMessage(sanitizeOpenAIErrorOrFailedEventForWSClient(message, "error"), true)
 			}
 			if !reqStream {
-				c.JSON(statusCode, gin.H{
-					"error": gin.H{
-						"type":    "upstream_error",
-						"message": errMsg,
-					},
-				})
+				writeOpenAIErrorResponseAware(c, statusCode, "upstream_error", errCodeRaw, "", errMsg)
 			}
 			return nil, fmt.Errorf("openai ws error event: %s", errMsg)
 		}
@@ -821,8 +816,7 @@ readLoop:
 			responseID = strings.TrimSpace(gjson.GetBytes(finalResponse, "id").String())
 		}
 
-		sanitizedFinal := stripOpenAISafetyReviewDetailsFromFailedResponseForClient(finalResponse)
-		sanitizedFinal = stripOpenAIErrorHeadersFromFailedResponseForClient(sanitizedFinal)
+		sanitizedFinal := sanitizeOpenAIFailedResponseForClient(finalResponse)
 		c.Data(http.StatusOK, "application/json", sanitizedFinal)
 	} else {
 		flushStreamWriter(true)

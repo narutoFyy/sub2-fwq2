@@ -248,7 +248,16 @@ func markOpenAIWSClientVisibleFailure(c *gin.Context, eventType string, payload 
 		status = int(gjson.GetBytes(payload, prefix+".status").Int())
 	}
 	if status == 0 && eventType == "error" {
-		status = int(gjson.GetBytes(payload, "status").Int())
+		status = int(gjson.GetBytes(payload, "status_code").Int())
+		if status == 0 {
+			status = int(gjson.GetBytes(payload, "status").Int())
+		}
+	}
+	if code == "" && isOpenAITopLevelErrorPayload(payload) {
+		code = extractOpenAISSEEventErrorCodePreserveCase(payload)
+	}
+	if message == "" {
+		message = extractOpenAISSEErrorMessage(payload)
 	}
 	if status == 0 {
 		status = openAIWSErrorHTTPStatusFromRaw(code, errType)
@@ -279,17 +288,20 @@ func openAIWSPayloadTransientStatus(payload []byte) int {
 	if status == 0 {
 		status = int(gjson.GetBytes(payload, "error.status").Int())
 	}
+	if status == 0 && isOpenAITopLevelErrorPayload(payload) {
+		status = int(gjson.GetBytes(payload, "status_code").Int())
+		if status == 0 {
+			status = int(gjson.GetBytes(payload, "status").Int())
+		}
+	}
 	if shouldCooldownOpenAITransientUpstreamError(status, payload) {
 		return status
 	}
 	if status != 0 {
 		return 0
 	}
-	code := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "response.error.code").String()))
+	code := openAIStreamFailedEventErrorCode(payload)
 	errType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "response.error.type").String()))
-	if code == "" {
-		code = strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "error.code").String()))
-	}
 	if errType == "" {
 		errType = strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "error.type").String()))
 	}

@@ -131,6 +131,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 		}()
 	}
+	var stageCompletedOffset int64
 	writePendingString := func(value string) (int, error) {
 		if firstOutputStage != nil && !firstOutputStage.closed {
 			return firstOutputStage.WriteString(value)
@@ -154,6 +155,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 		}
 		flusher.Flush()
+		MarkOpenAISSECommitted(c)
 		return nil
 	}
 
@@ -283,6 +285,42 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		clientDisconnected = true
 		logger.LegacyPrintf("service.openai_gateway", "Client disconnected during streaming, continuing to drain upstream for billing")
 	}
+	// flushFirstOutputStageOnOverflow flushes previously completed staged SSE
+	// events in order at a complete SSE event boundary when cumulative staging
+	// reaches openAIFirstOutputStageMaxBytes, locks clientOutputStarted=true, and
+	// replays any in-progress partial event into bufferedWriter so the stream
+	// continues without dropping frames or retrying healthy accounts.
+	flushFirstOutputStageOnOverflow := func(incomingBytes int) {
+		if clientDisconnected || firstOutputStage == nil || firstOutputStage.closed || stageCompletedOffset <= 0 {
+			return
+		}
+		if !firstOutputStage.WillExceedLimit(incomingBytes) {
+			return
+		}
+		applyAttemptResponseHeaders()
+		tail, err := firstOutputStage.CommitPrefixTo(w, stageCompletedOffset)
+		stageCompletedOffset = 0
+		firstOutputScanGuard.Store(false)
+		firstOutputProgressObserved = true
+		stopFirstOutputTimer()
+		if err != nil {
+			clientDisconnected = true
+			logger.LegacyPrintf("service.openai_gateway", "Client disconnected during staging overflow flush: account=%d model=%s error=%v", account.ID, originalModel, err)
+			return
+		}
+		clientOutputStarted = true
+		MarkOpenAISSECommitted(c)
+		flusher.Flush()
+		lastDownstreamWriteAt = time.Now()
+		if len(tail) > 0 {
+			if _, writeErr := bufferedWriter.Write(tail); writeErr != nil {
+				clientDisconnected = true
+				logger.LegacyPrintf("service.openai_gateway", "Client disconnected writing partial staged event after overflow flush")
+				return
+			}
+			eventShouldFlush = true
+		}
+	}
 	completeGuardedEvent := func(queueDrained bool) {
 		completedProgressEvent := eventStartsClientOutput
 		completedTTFTEvent := eventStartsTTFTOutput
@@ -339,6 +377,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		lastDownstreamWriteAt = time.Now()
 		// The handler must not append its generic failure after this error event.
 		MarkResponseCommitted(c)
+		MarkOpenAISSECommitted(c)
+		MarkOpenAISSETerminalErrorDelivered(c)
 	}
 
 	needModelReplace := originalModel != mappedModel
@@ -385,8 +425,15 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}
 		if codexFailureTerminal && sawBareError && !sawResponseFailed && !clientDisconnected {
 			applyAttemptResponseHeaders()
-			if _, err := writePendingString(buildOpenAIResponseFailedSSE(responseID, originalModel, createdAtStamper.Value(), bareErrorPayload, failedMessage)); err != nil {
-				handlePendingWriteError(err)
+			if !IsOpenAISSETerminalErrorDelivered(c) {
+				if _, err := writePendingString(buildOpenAIResponseFailedSSE(responseID, originalModel, createdAtStamper.Value(), bareErrorPayload, failedMessage)); err != nil {
+					handlePendingWriteError(err)
+				} else {
+					failureDelivered = true
+					MarkResponseCommitted(c)
+					MarkOpenAISSECommitted(c)
+					MarkOpenAISSETerminalErrorDelivered(c)
+				}
 			} else {
 				failureDelivered = true
 			}
@@ -641,14 +688,17 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 							// 命中透传规则也要记录 ops 上游错误事件（对齐 CC/Messages 与
 							// antigravity 先例），否则透传命中的 failed 在监控中不可见。
 							s.recordOpenAIStreamUpstreamError(c, account, false, upstreamRequestID, "http_error", dataBytes, failedMessage)
-							MarkResponseCommitted(c)
-							c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
-							c.JSON(status, gin.H{
-								"error": gin.H{
-									"type":    errType,
-									"message": errMsg,
-								},
-							})
+							if firstOutputProgressObserved {
+								stopFirstOutputTimer()
+							}
+							if writeOpenAIStreamPassthroughRuleError(c, w, flusher, status, errType, errMsg, responseID, originalModel, createdAtStamper.Value(), dataBytes) {
+								clientOutputStarted = true
+								firstOutputScanGuard.Store(false)
+								firstOutputProgressObserved = true
+								stopFirstOutputTimer()
+							}
+							failureDelivered = true
+							_ = resp.Body.Close()
 							streamEarlyErr = fmt.Errorf("upstream response failed: passthrough rule matched message=%s", errMsg)
 							return
 						}
@@ -764,6 +814,10 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					shouldFlush = true
 				}
 				eventShouldFlush = eventShouldFlush || shouldFlush
+				flushFirstOutputStageOnOverflow(len(line) + 1)
+				if clientDisconnected {
+					return
+				}
 				if _, err := writePendingString(line); err != nil {
 					handlePendingWriteError(err)
 				} else if _, err := writePendingString("\n"); err != nil {
@@ -814,8 +868,17 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				return
 			}
 			if !clientDisconnected {
-				if _, err := writePendingString("\n"); err != nil {
-					handlePendingWriteError(err)
+				flushFirstOutputStageOnOverflow(1)
+				if !clientDisconnected {
+					if _, err := writePendingString("\n"); err != nil {
+						handlePendingWriteError(err)
+					} else if firstOutputStage != nil && !firstOutputStage.closed {
+						stageCompletedOffset = firstOutputStage.Buffered()
+						if stageCompletedOffset >= openAIFirstOutputStageMaxBytes {
+							eventStartsClientOutput = true
+							eventShouldFlush = true
+						}
+					}
 				}
 			}
 			if streamEarlyErr == nil {
@@ -824,6 +887,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if terminalFailurePending && streamEarlyErr == nil {
 				terminalFailurePending = false
 				failureDelivered = true
+				MarkResponseCommitted(c)
+				MarkOpenAISSECommitted(c)
+				MarkOpenAISSETerminalErrorDelivered(c)
 			}
 			return
 		}
@@ -1798,6 +1864,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		}
 	}
 
+	body = sanitizeOpenAIFailedResponseForClient(body)
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
 		c.Data(resp.StatusCode, contentType, body)
 	}
@@ -1910,6 +1977,7 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 			contentType = "text/event-stream"
 		}
 	}
+	body = sanitizeOpenAIFailedResponseForClient(body)
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
 		// 上游的 Content-Type（text/event-stream）已复制到响应头，而 c.Data
 		// 不会覆盖已存在的 Content-Type，这里需显式设置为聚合后的类型。
@@ -1969,10 +2037,7 @@ func buildOpenAIResponseFailedPayload(responseID, model string, createdAt int64,
 	if errorType == "" {
 		errorType = strings.TrimSpace(gjson.GetBytes(source, "response.error.type").String())
 	}
-	code := strings.TrimSpace(gjson.GetBytes(source, "error.code").String())
-	if code == "" {
-		code = strings.TrimSpace(gjson.GetBytes(source, "response.error.code").String())
-	}
+	code := extractOpenAISSEEventErrorCodePreserveCase(source)
 	message := extractOpenAISSEErrorMessage(source)
 	if message == "" {
 		message = strings.TrimSpace(fallbackMessage)
@@ -2053,20 +2118,42 @@ func deleteJSONPathsIfPresentForClientEvent(payload []byte, eventType string, ma
 		}
 		updated = next
 	}
+	if (eventType == "error" && !gjson.GetBytes(updated, "response").Exists()) || isOpenAITopLevelErrorPayload(updated) {
+		topKey := string(marker)
+		if gjson.GetBytes(updated, topKey).Exists() {
+			next, err := sjson.DeleteBytes(updated, topKey)
+			if err != nil {
+				return payload, false
+			}
+			updated = next
+		}
+	}
 	return updated, true
 }
 
+func deleteFailedResponseErrorFields(payload []byte, marker []byte, paths ...string) []byte {
+	if !bytes.Contains(payload, marker) {
+		return payload
+	}
+	updated := payload
+	for _, path := range paths {
+		if !gjson.GetBytes(updated, path).Exists() {
+			continue
+		}
+		next, err := sjson.DeleteBytes(updated, path)
+		if err != nil {
+			return payload
+		}
+		updated = next
+	}
+	return updated
+}
+
 func stripFailedResponseErrorFieldForClient(payload, marker []byte, path string) []byte {
-	if !bytes.Contains(payload, marker) ||
-		gjson.GetBytes(payload, "status").String() != "failed" ||
-		!gjson.GetBytes(payload, path).Exists() {
+	if gjson.GetBytes(payload, "status").String() != "failed" {
 		return payload
 	}
-	next, err := sjson.DeleteBytes(payload, path)
-	if err != nil {
-		return payload
-	}
-	return next
+	return deleteFailedResponseErrorFields(payload, marker, path)
 }
 
 // stripOpenAISafetyReviewDetailsForClient removes the upstream safety-review body
@@ -2105,6 +2192,38 @@ func stripOpenAISafetyReviewDetailsFromFailedResponseForClient(payload []byte) [
 // counterpart for error.headers on a failed Responses object.
 func stripOpenAIErrorHeadersFromFailedResponseForClient(payload []byte) []byte {
 	return stripFailedResponseErrorFieldForClient(payload, []byte("headers"), "error.headers")
+}
+
+// sanitizeOpenAIFailedResponseForClient sanitizes a non-streaming or WS-to-HTTP
+// failed response copy before sending it to the client: strips upstream
+// error headers and safety-review details while rewriting capacity-shedding
+// codes (server_is_overloaded / slow_down -> server_error). Non-capacity codes
+// such as rate_limit_exceeded and usage accounting fields remain intact.
+func sanitizeOpenAIFailedResponseForClient(payload []byte) []byte {
+	if len(payload) == 0 || !gjson.ValidBytes(payload) {
+		return payload
+	}
+	status := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "status").String()))
+	topLevelErr := isOpenAITopLevelErrorPayload(payload)
+	isFailed := status == "failed" ||
+		topLevelErr ||
+		(status == "" && !gjson.GetBytes(payload, "status").Exists() && gjson.GetBytes(payload, "error").IsObject())
+	if !isFailed {
+		return payload
+	}
+	updated := payload
+	if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(updated); changed {
+		updated = rewritten
+	}
+	headerPaths := openAIErrorHeadersPaths
+	safetyPaths := openAISafetyReviewDetailPaths
+	if topLevelErr {
+		headerPaths = append(append([]string(nil), openAIErrorHeadersPaths...), "headers")
+		safetyPaths = append(append([]string(nil), openAISafetyReviewDetailPaths...), "misalignment")
+	}
+	updated = deleteFailedResponseErrorFields(updated, []byte("headers"), headerPaths...)
+	updated = deleteFailedResponseErrorFields(updated, []byte("misalignment"), safetyPaths...)
+	return updated
 }
 
 // sanitizeOpenAIErrorOrFailedEventForWSClient normalizes capacity-shed error
@@ -2202,18 +2321,102 @@ func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string
 	return updated, !bytes.Equal(updated, payload)
 }
 
+// writeOpenAIStreamPassthroughRuleError handles a matched stream error
+// passthrough rule: before SSE commit it preserves the mapped HTTP status and
+// JSON body; once SSE HTTP 200 has already been committed (e.g. via keepalive),
+// it writes a single sanitized terminal SSE frame without raw JSON. Returns
+// true when SSE bytes were written to the committed stream.
+func writeOpenAIStreamPassthroughRuleError(
+	c *gin.Context,
+	w gin.ResponseWriter,
+	flusher http.Flusher,
+	status int,
+	errType string,
+	errMsg string,
+	responseID string,
+	model string,
+	createdAt int64,
+	sourceBytes []byte,
+) bool {
+	if IsOpenAISSECommitted(c) {
+		StopOpenAICompactSSEKeepaliveCommitted(c)
+		if IsOpenAISSETerminalErrorDelivered(c) {
+			return false
+		}
+		if isOpenAIChatCompletionsInbound(c) {
+			code := SanitizeOpenAICapacityShedClientCode(extractOpenAISSEEventErrorCodePreserveCase(sourceBytes))
+			return WriteOpenAIChatCompletionsSSEError(c, status, errType, code, "", errMsg)
+		}
+		MarkResponseCommitted(c)
+		MarkOpenAISSECommitted(c)
+		MarkOpenAISSETerminalErrorDelivered(c)
+		MarkOpsStreamError(c, errType, errMsg, status)
+
+		failedSource := sourceBytes
+		if trimmedType := strings.TrimSpace(errType); trimmedType != "" && gjson.ValidBytes(failedSource) {
+			switch {
+			case gjson.GetBytes(failedSource, "response.error").Exists():
+				if next, err := sjson.SetBytes(failedSource, "response.error.type", trimmedType); err == nil {
+					failedSource = next
+				}
+			case gjson.GetBytes(failedSource, "error").Exists():
+				if next, err := sjson.SetBytes(failedSource, "error.type", trimmedType); err == nil {
+					failedSource = next
+				}
+			}
+		}
+		// Ensure buildOpenAIResponseFailedSSE uses the passthrough-resolved errMsg
+		// even if sourceBytes carries a raw message string.
+		if trimmedMsg := strings.TrimSpace(errMsg); trimmedMsg != "" && gjson.ValidBytes(failedSource) {
+			switch {
+			case gjson.GetBytes(failedSource, "response.error.message").Exists():
+				if next, err := sjson.SetBytes(failedSource, "response.error.message", trimmedMsg); err == nil {
+					failedSource = next
+				}
+			case gjson.GetBytes(failedSource, "error.message").Exists():
+				if next, err := sjson.SetBytes(failedSource, "error.message", trimmedMsg); err == nil {
+					failedSource = next
+				}
+			case isOpenAITopLevelErrorPayload(failedSource):
+				if next, err := sjson.SetBytes(failedSource, "message", trimmedMsg); err == nil {
+					failedSource = next
+				}
+			}
+		}
+		sse := buildOpenAIResponseFailedSSE(responseID, model, createdAt, failedSource, errMsg)
+		_, _ = w.Write([]byte(sse))
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return true
+	}
+
+	ClearUncommittedOpenAISSEHeaders(c)
+	MarkResponseCommitted(c)
+	c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
+	c.JSON(status, gin.H{
+		"error": gin.H{
+			"type":    errType,
+			"message": errMsg,
+		},
+	})
+	return false
+}
+
 func (s *OpenAIGatewayService) writeOpenAINonStreamingProtocolError(resp *http.Response, c *gin.Context, message string) error {
 	message = sanitizeUpstreamErrorMessage(strings.TrimSpace(message))
 	if message == "" {
 		message = "Upstream returned an invalid non-streaming response"
 	}
 	setOpsUpstreamError(c, http.StatusBadGateway, message, "")
-	// body-signal compact 心跳可能已把响应头提交为 200，此时只能以
-	// response.failed 终止事件回传错误，不能再写 JSON+状态码。
-	if openAICompactClientWantsStream(c) && StopOpenAICompactSSEKeepaliveCommitted(c) {
-		writeOpenAICompactSSEFailureMessage(c, http.StatusBadGateway, "upstream_error", message)
+	// body-signal compact 心跳或常规 SSE 心跳可能已把响应头提交为 200，此时只能以
+	// SSE 终止事件回传错误，不能再写 JSON+状态码。
+	if IsOpenAISSECommitted(c) || (openAICompactClientWantsStream(c) && StopOpenAICompactSSEKeepaliveCommitted(c)) {
+		writeOpenAIErrorResponseAware(c, http.StatusBadGateway, "upstream_error", "", "", message)
 		return fmt.Errorf("non-streaming openai protocol error: %s", message)
 	}
+	ClearUncommittedOpenAISSEHeaders(c)
+	MarkResponseCommitted(c)
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
 	c.JSON(http.StatusBadGateway, gin.H{

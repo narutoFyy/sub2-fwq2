@@ -123,12 +123,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	logCodexCLIOnlyDetection(ctx, c, account, getAPIKeyIDFromContext(c), restrictionResult, body)
 	if restrictionResult.Enabled && !restrictionResult.Matched {
 		MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
-		c.JSON(http.StatusForbidden, gin.H{
-			"error": gin.H{
-				"type":    "forbidden_error",
-				"message": "This account only allows Codex official clients",
-			},
-		})
+		writeChatCompletionsError(c, http.StatusForbidden, "forbidden_error", "This account only allows Codex official clients")
 		return nil, errors.New("codex_cli_only restriction: only codex official clients are allowed")
 	}
 
@@ -311,7 +306,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 			OmitPromotedSystemMessagesFromInput: !isResponsesShape && !isJSONObjectFormat,
 		})
 		if codexResult.Error != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "message": codexResult.Error.Error()}})
+			writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", codexResult.Error.Error())
 			return nil, codexResult.Error
 		}
 		setCodexToolNameReverse(c, codexResult.ToolNameReverse)
@@ -1047,10 +1042,15 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 					if clientMsg == "" {
 						clientMsg = "Request blocked by upstream cyber-security policy"
 					}
-					if _, err := fmt.Fprint(c.Writer, buildChatStreamErrorSSE(code, clientMsg)); err == nil {
-						_, _ = fmt.Fprint(c.Writer, "data: [DONE]\n\n")
-						if fl, ok := c.Writer.(http.Flusher); ok {
-							fl.Flush()
+					if !IsOpenAISSETerminalErrorDelivered(c) {
+						MarkResponseCommitted(c)
+						MarkOpenAISSECommitted(c)
+						MarkOpenAISSETerminalErrorDelivered(c)
+						if _, err := fmt.Fprint(c.Writer, buildChatStreamErrorSSE(code, clientMsg)); err == nil {
+							_, _ = fmt.Fprint(c.Writer, "data: [DONE]\n\n")
+							if fl, ok := c.Writer.(http.Flusher); ok {
+								fl.Flush()
+							}
 						}
 					}
 					// 无条件置位：成功路径防 finalizeStream 重复 [DONE]；写失败意味着连接已不可写，
@@ -1082,25 +1082,18 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				MarkResponseCommitted(c)
 			}
 			errCode := extractCleanedChatStreamErrorCode(payloadBytes, strings.TrimSpace(event.Type), clientOutputStarted, defaultMsg, defaultErrType)
-			errorPayload, _ := json.Marshal(gin.H{
-				"error": gin.H{
-					"type":    defaultErrType,
-					"code":    errCode,
-					"message": defaultMsg,
-				},
-			})
-			if c != nil && c.Writer != nil && !c.Writer.Written() {
+			if c != nil && c.Writer != nil && !IsOpenAISSECommitted(c) {
 				writeChatCompletionsError(c, defaultStatus, defaultErrType, defaultMsg)
 				clientOutputStarted = true
 			} else if c != nil && c.Writer != nil && !clientDisconnected {
-				if _, err := fmt.Fprintf(c.Writer, "data: %s\n\ndata: [DONE]\n\n", errorPayload); err != nil {
+				if WriteOpenAIChatCompletionsSSEError(c, defaultStatus, defaultErrType, errCode, "", defaultMsg) {
+					clientOutputStarted = true
+					lastDownstreamWriteAt = time.Now()
+				} else {
 					clientDisconnected = true
 					logger.L().Info("openai chat_completions stream: client disconnected while writing upstream error",
 						zap.String("request_id", requestID),
 					)
-				} else {
-					clientOutputStarted = true
-					lastDownstreamWriteAt = time.Now()
 				}
 			}
 			if !clientDisconnected {
@@ -1380,10 +1373,7 @@ func chatChunkHasVisibleContentOrTool(chunk apicompat.ChatCompletionsChunk) bool
 
 func extractCleanedChatStreamErrorCode(payload []byte, eventType string, clientOutputStarted bool, message string, fallbackType string) string {
 	sanitized, _ := sanitizeOpenAIResponseFailedEventForClient(payload, eventType, clientOutputStarted)
-	code := strings.TrimSpace(gjson.GetBytes(sanitized, "response.error.code").String())
-	if code == "" {
-		code = strings.TrimSpace(gjson.GetBytes(sanitized, "error.code").String())
-	}
+	code := extractOpenAISSEEventErrorCodePreserveCase(sanitized)
 	if code == "" && (isOpenAIUpstreamCapacityShedEvent(payload) || isOpenAICapacityShedMessage(message)) {
 		code = openAICapacityShedRetryableClientCode
 	}
@@ -1394,7 +1384,17 @@ func extractCleanedChatStreamErrorCode(payload []byte, eventType string, clientO
 }
 
 // writeChatCompletionsError writes an error response in OpenAI Chat Completions format.
+// When SSE HTTP 200 has already been committed (e.g. after keepalive), it writes
+// one valid Chat SSE error frame followed by a single data: [DONE] sentinel.
 func writeChatCompletionsError(c *gin.Context, statusCode int, errType, message string) {
+	if c == nil {
+		return
+	}
+	if IsOpenAISSECommitted(c) {
+		WriteOpenAIChatCompletionsSSEError(c, statusCode, errType, "", "", message)
+		return
+	}
+	ClearUncommittedOpenAISSEHeaders(c)
 	MarkResponseCommitted(c)
 	c.JSON(statusCode, gin.H{
 		"error": gin.H{

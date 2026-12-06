@@ -218,8 +218,28 @@ func parseOpenAIWSErrorEventFields(message []byte) (code string, errType string,
 	if len(message) == 0 {
 		return "", "", ""
 	}
-	values := gjson.GetManyBytes(message, "error.code", "error.type", "error.message")
-	return strings.TrimSpace(values[0].String()), strings.TrimSpace(values[1].String()), strings.TrimSpace(values[2].String())
+	values := gjson.GetManyBytes(message, "error.code", "error.type", "error.message", "response.error.code", "response.error.type", "response.error.message")
+	code = strings.TrimSpace(values[0].String())
+	if code == "" {
+		code = strings.TrimSpace(values[3].String())
+	}
+	errType = strings.TrimSpace(values[1].String())
+	if errType == "" {
+		errType = strings.TrimSpace(values[4].String())
+	}
+	errMessage = strings.TrimSpace(values[2].String())
+	if errMessage == "" {
+		errMessage = strings.TrimSpace(values[5].String())
+	}
+	if isOpenAITopLevelErrorPayload(message) {
+		if code == "" {
+			code = strings.TrimSpace(gjson.GetBytes(message, "code").String())
+		}
+		if errMessage == "" {
+			errMessage = strings.TrimSpace(gjson.GetBytes(message, "message").String())
+		}
+	}
+	return code, errType, errMessage
 }
 
 func summarizeOpenAIWSErrorEventFieldsFromRaw(codeRaw, errTypeRaw, errMessageRaw string) (code string, errType string, errMessage string) {

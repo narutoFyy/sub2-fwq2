@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -285,18 +286,23 @@ func TestOpenAIStreamPreOutput_EmptyEncryptedReasoningDoneAndWebSearch(t *testin
 		require.NoError(t, <-doneCh)
 	})
 
-	t.Run("passthrough_pre_output_stage_is_bounded_by_max_bytes", func(t *testing.T) {
+	t.Run("passthrough_pre_output_stage_flushes_at_boundary_and_locks_output", func(t *testing.T) {
 		chunk := strings.Repeat("a", 512*1024)
-		event := "event: response.metadata\ndata: {\"type\":\"response.metadata\",\"pad\":\"" + chunk + "\"}\n\n"
-		// Exceeds openAIFirstOutputStageMaxBytes (8MB) before any visible output.
-		largePreOutput := strings.Repeat(event, 18)
+		var largePreOutput strings.Builder
+		for i := 0; i < 18; i++ {
+			largePreOutput.WriteString(fmt.Sprintf("event: response.metadata\ndata: {\"type\":\"response.metadata\",\"seq\":%d,\"pad\":\"%s\"}\n\n", i, chunk))
+		}
+		// Once the 8 MiB stage budget is reached at a complete SSE boundary, output
+		// is locked so even a late overload error does not trigger pre-output failover.
+		largePreOutput.WriteString("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"final_text\"}\n\n")
+		largePreOutput.WriteString("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_large\",\"status\":\"completed\",\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n")
 
 		upstream := &overloadFixHTTPUpstream{
 			fn: func(_ *http.Request, _ int64) (*http.Response, error) {
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-					Body:       io.NopCloser(strings.NewReader(largePreOutput)),
+					Body:       io.NopCloser(strings.NewReader(largePreOutput.String())),
 				}, nil
 			},
 		}
@@ -311,11 +317,19 @@ func TestOpenAIStreamPreOutput_EmptyEncryptedReasoningDoneAndWebSearch(t *testin
 			Extra:       map[string]any{"openai_passthrough": true},
 		}
 
-		_, err := svc.Forward(context.Background(), c, account, reqBody)
-		var failoverErr *UpstreamFailoverError
-		require.ErrorAs(t, err, &failoverErr)
-		require.True(t, failoverErr.SafeToFailoverAfterWrite)
-		require.Empty(t, rec.Body.String())
+		res, err := svc.Forward(context.Background(), c, account, reqBody)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		body := rec.Body.String()
+		lastPos := -1
+		for i := 0; i < 18; i++ {
+			marker := fmt.Sprintf(`"seq":%d`, i)
+			pos := strings.Index(body, marker)
+			require.Greater(t, pos, lastPos, "staged event %d missing or out of order", i)
+			lastPos = pos
+		}
+		require.Contains(t, body, `"final_text"`)
+		require.Contains(t, body, `"type":"response.completed"`)
 	})
 }
 

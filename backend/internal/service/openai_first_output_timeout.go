@@ -97,6 +97,158 @@ func (s *openAIFirstOutputStage) Buffered() int64 {
 	return s.size
 }
 
+// openAICompactStageBuffer buffers raw pre-output SSE bytes in a single compact
+// byte slice whose capacity is hard-capped at maxBytes, tracking complete SSE
+// event boundaries via eventStart.
+type openAICompactStageBuffer struct {
+	data       []byte
+	eventStart int
+	maxBytes   int
+}
+
+func (b *openAICompactStageBuffer) len() int {
+	if b == nil {
+		return 0
+	}
+	return len(b.data)
+}
+
+func (b *openAICompactStageBuffer) cap() int {
+	if b == nil {
+		return 0
+	}
+	return cap(b.data)
+}
+
+func (b *openAICompactStageBuffer) hasCompletedEvents() bool {
+	return b != nil && b.eventStart > 0
+}
+
+func (b *openAICompactStageBuffer) wouldOverflow(incoming int) bool {
+	if b == nil || b.maxBytes <= 0 {
+		return false
+	}
+	return incoming > b.maxBytes-len(b.data)
+}
+
+func (b *openAICompactStageBuffer) isFull() bool {
+	return b != nil && b.maxBytes > 0 && len(b.data) >= b.maxBytes
+}
+
+func (b *openAICompactStageBuffer) ensureCapacity(need int) {
+	if need <= cap(b.data) {
+		return
+	}
+	target := cap(b.data) * 2
+	if target < 4096 {
+		target = 4096
+	}
+	if target < need {
+		target = need
+	}
+	if b.maxBytes > 0 && target > b.maxBytes {
+		target = b.maxBytes
+	}
+	if target < need {
+		target = need
+	}
+	grown := make([]byte, len(b.data), target)
+	copy(grown, b.data)
+	b.data = grown
+}
+
+func (b *openAICompactStageBuffer) appendLine(line string) {
+	b.ensureCapacity(len(b.data) + len(line) + 1)
+	b.data = append(b.data, line...)
+	b.data = append(b.data, '\n')
+}
+
+func (b *openAICompactStageBuffer) markEventComplete() {
+	b.eventStart = len(b.data)
+}
+
+func (b *openAICompactStageBuffer) bytes() []byte {
+	return b.data
+}
+
+func (b *openAICompactStageBuffer) completedBytes() []byte {
+	if b.eventStart <= 0 {
+		return nil
+	}
+	return b.data[:b.eventStart]
+}
+
+func (b *openAICompactStageBuffer) currentEventBytes() []byte {
+	if b.eventStart >= len(b.data) {
+		return nil
+	}
+	return b.data[b.eventStart:]
+}
+
+func (b *openAICompactStageBuffer) release() {
+	b.data = nil
+	b.eventStart = 0
+}
+
+func (s *openAIFirstOutputStage) WillExceedLimit(incoming int) bool {
+	if s == nil || s.closed {
+		return false
+	}
+	return int64(incoming) > s.limit-s.size
+}
+
+// CommitPrefixTo copies prefixBytes (complete staged SSE events) to dst,
+// returns any trailing partial event bytes beyond prefixBytes, and closes the stage.
+func (s *openAIFirstOutputStage) CommitPrefixTo(dst io.Writer, prefixBytes int64) ([]byte, error) {
+	if s == nil || s.closed {
+		return nil, os.ErrClosed
+	}
+	if prefixBytes < 0 {
+		prefixBytes = 0
+	}
+	if prefixBytes > s.size {
+		prefixBytes = s.size
+	}
+	tailLen := s.size - prefixBytes
+	var tail []byte
+	if tailLen > 0 {
+		tail = make([]byte, tailLen)
+	}
+	if s.tempFile == nil {
+		data := s.memory.Bytes()
+		if prefixBytes > 0 {
+			if _, err := io.Copy(dst, bytes.NewReader(data[:prefixBytes])); err != nil {
+				_ = s.Close()
+				return nil, err
+			}
+		}
+		if tailLen > 0 {
+			copy(tail, data[prefixBytes:s.size])
+		}
+	} else {
+		if _, err := s.tempFile.Seek(0, io.SeekStart); err != nil {
+			_ = s.Close()
+			return nil, fmt.Errorf("seek first-output spool: %w", err)
+		}
+		if prefixBytes > 0 {
+			if _, err := io.CopyN(dst, s.tempFile, prefixBytes); err != nil {
+				_ = s.Close()
+				return nil, err
+			}
+		}
+		if tailLen > 0 {
+			if _, err := io.ReadFull(s.tempFile, tail); err != nil {
+				_ = s.Close()
+				return nil, fmt.Errorf("read first-output staging tail: %w", err)
+			}
+		}
+	}
+	if err := s.Close(); err != nil {
+		s.cleanupErr = errors.Join(s.cleanupErr, err)
+	}
+	return tail, nil
+}
+
 func (s *openAIFirstOutputStage) WriteString(value string) (int, error) {
 	if err := s.prepareWrite(len(value)); err != nil {
 		return 0, err

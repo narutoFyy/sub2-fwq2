@@ -50,7 +50,9 @@ const (
 	// but should be excluded from SLA/error-rate calculations.
 	// ResponseCommittedKey 由 handleErrorResponse 系列函数在写完 HTTP 错误响应后设置。
 	// ensureForwardErrorResponse 检查此 key，为 true 时跳过兜底写入，避免在已完成的 JSON 后追加 SSE。
-	ResponseCommittedKey = "response_committed"
+	ResponseCommittedKey               = "response_committed"
+	OpenAISSECommittedKey              = "openai_sse_committed"
+	OpenAISSETerminalErrorDeliveredKey = "openai_sse_terminal_error_delivered"
 
 	// OpsLocalErrorTypeKey / OpsLocalErrorCodeKey 记录网关以 Google 错误格式回写的错误类型与错误码：
 	// Google 错误体没有 type 字段，ops_error_logger 据此按与 Claude / OpenAI 格式错误相同的口径分类。
@@ -70,15 +72,83 @@ const (
 	OpsClientBusinessLimitedReasonLocalModelConfiguration = "local_model_configuration"
 )
 
-func MarkResponseCommitted(c *gin.Context) { c.Set(ResponseCommittedKey, true) }
+func MarkResponseCommitted(c *gin.Context) {
+	if c == nil {
+		return
+	}
+	c.Set(ResponseCommittedKey, true)
+}
 
 func IsResponseCommitted(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
 	v, ok := c.Get(ResponseCommittedKey)
 	if !ok {
 		return false
 	}
 	b, _ := v.(bool)
 	return b
+}
+
+// MarkOpenAISSECommitted records at request scope that HTTP 200 text/event-stream
+// has been committed on the wire (via keepalive comment or semantic output).
+func MarkOpenAISSECommitted(c *gin.Context) {
+	if c == nil {
+		return
+	}
+	c.Set(OpenAISSECommittedKey, true)
+}
+
+// MarkOpenAISSETerminalErrorDelivered records at request scope that a final SSE
+// error frame (data:[DONE] or event:response.failed) has already been written so
+// subsequent service/handler fallbacks must not append raw JSON or a second frame.
+func MarkOpenAISSETerminalErrorDelivered(c *gin.Context) {
+	if c == nil {
+		return
+	}
+	c.Set(OpenAISSETerminalErrorDeliveredKey, true)
+}
+
+// IsOpenAISSETerminalErrorDelivered reports whether a final SSE error frame has
+// already been delivered for this request.
+func IsOpenAISSETerminalErrorDelivered(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	v, ok := c.Get(OpenAISSETerminalErrorDeliveredKey)
+	if !ok {
+		return false
+	}
+	b, _ := v.(bool)
+	return b
+}
+
+// IsOpenAISSECommitted reports whether the downstream HTTP response has already
+// been committed as HTTP 200 text/event-stream (for example by a heartbeat ping
+// or earlier SSE output), distinct from whether semantic output was sent.
+func IsOpenAISSECommitted(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	if v, ok := c.Get(OpenAISSECommittedKey); ok {
+		if b, _ := v.(bool); b {
+			return true
+		}
+	}
+	if OpenAICompactSSEKeepaliveCommitted(c) {
+		return true
+	}
+	if OpenAIStreamKeepaliveBytes(c) > 0 {
+		return true
+	}
+	if c.Writer != nil && c.Writer.Written() {
+		ct := strings.ToLower(c.Writer.Header().Get("Content-Type"))
+		if strings.Contains(ct, "text/event-stream") {
+			return true
+		}
+	}
+	return false
 }
 
 func SetOpsLatencyMs(c *gin.Context, key string, value int64) {

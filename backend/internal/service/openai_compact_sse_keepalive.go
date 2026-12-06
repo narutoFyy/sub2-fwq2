@@ -169,6 +169,40 @@ func (k *openAICompactSSEKeepalive) markStoppedLocked() {
 	close(k.stop)
 }
 
+// OpenAICompactSSEKeepaliveCommitted reports without stopping the keepalive
+// whether compact/SSE keepalive has already committed HTTP 200 SSE headers.
+func OpenAICompactSSEKeepaliveCommitted(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	value, ok := c.Get(openAICompactSSEKeepaliveKey)
+	if !ok {
+		return false
+	}
+	k, ok := value.(*openAICompactSSEKeepalive)
+	if !ok || k == nil {
+		return false
+	}
+	k.mu.Lock()
+	committed := k.started || k.accounting.load() > 0
+	k.mu.Unlock()
+	return committed
+}
+
+// OpenAIStreamKeepaliveBytes returns the cumulative stream keepalive bytes
+// recorded for this request.
+func OpenAIStreamKeepaliveBytes(c *gin.Context) int {
+	if c == nil {
+		return 0
+	}
+	if value, ok := c.Get(openAIStreamKeepaliveBytesKey); ok {
+		if n, ok := value.(int); ok && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
 // StopOpenAICompactSSEKeepaliveCommitted 停止当前请求的 compact 心跳（若有）
 // 并报告响应头是否已被心跳提交为 200。写回方以此决定继续走原 JSON/状态码
 // 链路，还是降级为流内终止事件。调用后不会再有心跳字节写出，且经由互斥锁
@@ -190,6 +224,9 @@ func StopOpenAICompactSSEKeepaliveCommitted(c *gin.Context) bool {
 	// 当前实例未心跳时，前一次尝试（或外层）的心跳器可能已把响应头提交为 200。
 	committed := k.started || k.accounting.load() > 0
 	k.mu.Unlock()
+	if committed {
+		MarkOpenAISSECommitted(c)
+	}
 	return committed
 }
 
