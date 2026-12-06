@@ -1373,8 +1373,8 @@ func chatChunkHasVisibleContentOrTool(chunk apicompat.ChatCompletionsChunk) bool
 
 func extractCleanedChatStreamErrorCode(payload []byte, eventType string, clientOutputStarted bool, message string, fallbackType string) string {
 	sanitized, _ := sanitizeOpenAIResponseFailedEventForClient(payload, eventType, clientOutputStarted)
-	code := extractOpenAISSEEventErrorCodePreserveCase(sanitized)
-	if code == "" && (isOpenAIUpstreamCapacityShedEvent(payload) || isOpenAICapacityShedMessage(message)) {
+	code := extractOpenAISSEEventErrorCodePreserveCaseWithType(sanitized, eventType)
+	if code == "" && (isOpenAIUpstreamCapacityShedEventWithType(payload, eventType) || isOpenAICapacityShedMessage(message)) {
 		code = openAICapacityShedRetryableClientCode
 	}
 	if code == "" {
@@ -1390,7 +1390,7 @@ func writeChatCompletionsError(c *gin.Context, statusCode int, errType, message 
 	if c == nil {
 		return
 	}
-	if IsOpenAISSECommitted(c) {
+	if ConsumeOpenAISSECommitted(c) {
 		WriteOpenAIChatCompletionsSSEError(c, statusCode, errType, "", "", message)
 		return
 	}

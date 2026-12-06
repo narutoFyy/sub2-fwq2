@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
 )
@@ -68,24 +69,48 @@ func openAIFirstOutputEventQueueSize(guardFirstOutput bool) int {
 	return openAIDefaultStreamQueueSize
 }
 
+func openAIFirstOutputSingleEventMaxBytes(cfg *config.Config, maxLineSize int) int {
+	limit := openAIFirstOutputStageMaxBytes + openAIFirstOutputScannerFramingAllowance
+	if maxLineSize > 0 && maxLineSize < limit {
+		limit = maxLineSize
+	}
+	if cfg != nil && cfg.Gateway.SSEEventMaxBytes > 0 && cfg.Gateway.SSEEventMaxBytes < int64(limit) {
+		limit = int(cfg.Gateway.SSEEventMaxBytes)
+	}
+	if limit < 1 {
+		limit = 1
+	}
+	return limit
+}
+
 func openAIFirstOutputDynamicScanLines(guardActive *atomic.Bool) bufio.SplitFunc {
+	var eventBytes int64
 	return func(data []byte, atEOF bool) (advance int, token []byte, err error) {
 		advance, token, err = bufio.ScanLines(data, atEOF)
-		if err != nil || guardActive == nil || !guardActive.Load() {
+		if err != nil {
 			return advance, token, err
 		}
-		limit := openAIFirstOutputStageMaxBytes + openAIFirstOutputScannerFramingAllowance
-		if token != nil {
-			if len(token) > limit {
-				return 0, nil, errOpenAIFirstOutputScannerLimit
+		limit := int64(openAIFirstOutputStageMaxBytes + openAIFirstOutputScannerFramingAllowance)
+		if token == nil {
+			if guardActive != nil && guardActive.Load() {
+				// At or above the limit with no delimiter, another byte would necessarily
+				// exceed the single pre-output event budget before the event ends.
+				if eventBytes+int64(len(data)) >= limit {
+					return 0, nil, errOpenAIFirstOutputScannerLimit
+				}
 			}
 			return advance, token, nil
 		}
-		// At the limit with no delimiter, another byte would necessarily exceed
-		// the guarded token budget. Fail before Scanner grows toward MaxLineSize.
-		if len(data) >= limit {
-			return 0, nil, errOpenAIFirstOutputScannerLimit
+		if len(bytes.TrimRight(token, "\r\n")) == 0 {
+			eventBytes = 0
+			return advance, token, nil
 		}
+		if guardActive != nil && guardActive.Load() {
+			if int64(len(token)) > limit || int64(advance) > limit-eventBytes {
+				return 0, nil, errOpenAIFirstOutputScannerLimit
+			}
+		}
+		eventBytes += int64(advance)
 		return advance, token, nil
 	}
 }
@@ -183,6 +208,25 @@ func (b *openAICompactStageBuffer) currentEventBytes() []byte {
 		return nil
 	}
 	return b.data[b.eventStart:]
+}
+
+func (b *openAICompactStageBuffer) currentEventLen() int {
+	if b == nil || b.eventStart >= len(b.data) {
+		return 0
+	}
+	return len(b.data) - b.eventStart
+}
+
+func (b *openAICompactStageBuffer) shiftCurrentEventToFront() {
+	if b == nil || b.eventStart <= 0 {
+		return
+	}
+	tailLen := len(b.data) - b.eventStart
+	if tailLen > 0 {
+		copy(b.data[:tailLen], b.data[b.eventStart:])
+	}
+	b.data = b.data[:tailLen]
+	b.eventStart = 0
 }
 
 func (b *openAICompactStageBuffer) release() {

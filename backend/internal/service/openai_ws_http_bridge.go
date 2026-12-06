@@ -839,15 +839,16 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		}
 		suppressClientMessage := officialOpenAIResponses && bareErrorPending && eventType != "response.failed"
 		if eventType == "error" || eventType == "response.failed" {
-			errMessage := extractOpenAISSEErrorMessage(upstreamMessage)
+			classifyMessage := openAIStreamEventClassificationPayload(upstreamMessage, eventType)
+			errMessage := extractOpenAISSEErrorMessage(classifyMessage)
 			if errMessage == "" {
 				errMessage = "upstream error event"
 			}
-			statusCode := openAIStreamFailureStatus(upstreamMessage, errMessage)
-			shouldFailover := openAIStreamFailedEventShouldFailover(upstreamMessage, errMessage)
+			statusCode := openAIStreamFailureStatus(classifyMessage, errMessage)
+			shouldFailover := openAIStreamFailedEventShouldFailover(classifyMessage, errMessage)
 			if eventType == "error" {
-				errCodeRaw, errTypeRaw, _ := parseOpenAIWSErrorEventFields(upstreamMessage)
-				shouldFailover = openAIStreamErrorEventShouldFailover(upstreamMessage, errMessage)
+				errCodeRaw, errTypeRaw, _ := parseOpenAIWSErrorEventFields(classifyMessage)
+				shouldFailover = openAIStreamErrorEventShouldFailoverWithType(upstreamMessage, eventType, errMessage)
 				if account.Platform == PlatformGrok {
 					statusCode = openAIWSErrorHTTPStatusFromRaw(errCodeRaw, errTypeRaw)
 				}
@@ -857,30 +858,30 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 					)
 				}
 			}
-			requestScopedCapacity := isOpenAIUpstreamCapacityShedEvent(upstreamMessage)
+			requestScopedCapacity := isOpenAIUpstreamCapacityShedEventWithType(upstreamMessage, eventType)
 			if account.Platform == PlatformGrok && eventType == "error" {
 				// SSE error events do not carry an HTTP status. The local status
 				// mapper therefore defaults unknown xAI codes (for example
 				// new_sensitive) to 502; classify the body as a request-scoped
 				// 403 before applying status-based failover or account state.
-				if isGrokContentPolicyRejection(http.StatusForbidden, upstreamMessage) {
+				if isGrokContentPolicyRejection(http.StatusForbidden, classifyMessage) {
 					shouldFailover = false
 				} else {
-					shouldFailover = s.shouldFailoverGrokUpstreamError(statusCode, upstreamMessage)
-					s.handleGrokAccountUpstreamError(ctx, account, statusCode, resp.Header, upstreamMessage)
+					shouldFailover = s.shouldFailoverGrokUpstreamError(statusCode, classifyMessage)
+					s.handleGrokAccountUpstreamError(ctx, account, statusCode, resp.Header, classifyMessage)
 				}
 			}
 			// A disconnected client needs this attempt drained for usage, not replayed,
 			// even when only non-semantic heartbeats were delivered.
 			if !clientDisconnected && !wroteDownstream && shouldFailover && (turn == 1 || statusCode == http.StatusTooManyRequests) {
 				if account.Platform == PlatformGrok {
-					return nil, newOpenAIUpstreamFailoverError(statusCode, resp.Header, upstreamMessage, errMessage, false)
+					return nil, newOpenAIUpstreamFailoverError(statusCode, resp.Header, classifyMessage, errMessage, false)
 				}
-				return nil, s.newOpenAIStreamFailoverErrorWithModel(c, account, true, resp.Header.Get("x-request-id"), upstreamMessage, errMessage, mappedModel, resp.Header)
+				return nil, s.newOpenAIStreamFailoverErrorWithModel(c, account, true, resp.Header.Get("x-request-id"), classifyMessage, errMessage, mappedModel, resp.Header)
 			}
 			if account.Platform != PlatformGrok && !failureAccountSideEffectsApplied {
 				if eventType == "response.failed" || (!officialOpenAIResponses && shouldFailover && !requestScopedCapacity) {
-					failureAccountSideEffectsApplied = s.handleOpenAIWSFailureAccountSideEffects(ctx, account, mappedModel, resp.Header, upstreamMessage)
+					failureAccountSideEffectsApplied = s.handleOpenAIWSFailureAccountSideEffects(ctx, account, mappedModel, resp.Header, classifyMessage)
 				}
 			}
 			if wroteDownstream && requestScopedCapacity && !capacityFailoverSuppressedLogged {
@@ -891,7 +892,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				upstreamEventErr = errors.New(errMessage)
 			} else if eventType == "error" {
 				bareErrorPending = true
-				bareErrorPayload = append(bareErrorPayload[:0], upstreamMessage...)
+				bareErrorPayload = append(bareErrorPayload[:0], classifyMessage...)
 				bareErrorMessage = errMessage
 				suppressClientMessage = true
 			} else {

@@ -1495,12 +1495,23 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 // body would be unreadable to the client's SSE parser, so the error is written
 // as an SSE error event instead.
 func writeAnthropicError(c *gin.Context, statusCode int, errType, message string) {
-	if c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
+	if c == nil {
+		return
+	}
+	if ConsumeOpenAISSECommitted(c) || (c.Writer != nil && c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream")) {
+		if IsOpenAISSETerminalErrorDelivered(c) {
+			return
+		}
+		MarkResponseCommitted(c)
+		MarkOpenAISSECommitted(c)
+		MarkOpenAISSETerminalErrorDelivered(c)
 		if _, err := fmt.Fprint(c.Writer, buildAnthropicStreamErrorSSE(errType, message)); err == nil {
 			c.Writer.Flush()
 		}
 		return
 	}
+	ClearUncommittedOpenAISSEHeaders(c)
+	MarkResponseCommitted(c)
 	c.JSON(statusCode, gin.H{
 		"type": "error",
 		"error": gin.H{

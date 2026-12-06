@@ -998,7 +998,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					}
 					// openAIForwardMayFailover 已确认写出的字节不含语义输出，
 					// 但重试耗尽时仍须按已提交的 SSE 响应返回流内错误。
-					if c.Writer.Written() || service.IsOpenAISSECommitted(c) {
+					if service.ConsumeOpenAISSECommitted(c) || (c.Writer != nil && c.Writer.Written()) {
 						streamStarted = true
 					}
 					if failoverErr.ShouldReportAccountScheduleFailure() {
@@ -3930,7 +3930,7 @@ func (h *OpenAIGatewayHandler) handleStreamingAwareErrorWithCode(
 ) {
 	// body-signal compact 心跳可能已把响应头提交为 200：先停心跳（建立
 	// happens-before，接管 ResponseWriter），并升级为流内错误处理。
-	if service.StopOpenAICompactSSEKeepaliveCommitted(c) || service.IsOpenAISSECommitted(c) {
+	if service.ConsumeOpenAISSECommitted(c) {
 		streamStarted = true
 	} else if c != nil && c.Writer != nil && c.Writer.Written() &&
 		strings.Contains(strings.ToLower(c.Writer.Header().Get("Content-Type")), "text/event-stream") {
@@ -3998,7 +3998,7 @@ func (h *OpenAIGatewayHandler) ensureOpenAIStreamReadErrorResponse(c *gin.Contex
 	if !ok || c == nil || c.Writer == nil || service.IsResponseCommitted(c) || service.IsOpenAISSETerminalErrorDelivered(c) {
 		return false
 	}
-	if c.Writer.Written() || service.IsOpenAISSECommitted(c) {
+	if service.ConsumeOpenAISSECommitted(c) || (c.Writer != nil && c.Writer.Written()) {
 		streamStarted = true
 	}
 	h.handleStreamingAwareErrorWithCode(
@@ -4132,7 +4132,7 @@ func openAIFirstOutputFailoverExhausted(failoverErr *service.UpstreamFailoverErr
 func (h *OpenAIGatewayHandler) errorResponse(c *gin.Context, status int, errType, message string) {
 	// body-signal compact 心跳或 SSE 心跳可能已把响应头提交为 200：JSON 错误体会与已
 	// 提交的 SSE 流交错，必须降级为合法 SSE 终止帧（#3887）。
-	if service.StopOpenAICompactSSEKeepaliveCommitted(c) || service.IsOpenAISSECommitted(c) {
+	if service.ConsumeOpenAISSECommitted(c) {
 		h.handleStreamingAwareError(c, status, errType, message, true)
 		return
 	}
@@ -4465,7 +4465,7 @@ func (h *OpenAIGatewayHandler) rejectIfCyberSessionBlocked(c *gin.Context, apiKe
 	// body-signal compact 心跳可能已把响应头提交为 200（cyber 检查在用户槽位
 	// 长等待之后执行）：以 response.failed 终止事件回传；未提交时停拍后照常
 	// 写 JSON（#3887）。
-	if service.StopOpenAICompactSSEKeepaliveCommitted(c) || service.IsOpenAISSECommitted(c) {
+	if service.ConsumeOpenAISSECommitted(c) {
 		service.MarkOpsStreamError(c, "permission_error", cyberSessionBlockedClientMsg, http.StatusForbidden)
 		switch format {
 		case cyberBlockFormatChat:

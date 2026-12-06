@@ -253,8 +253,8 @@ func markOpenAIWSClientVisibleFailure(c *gin.Context, eventType string, payload 
 			status = int(gjson.GetBytes(payload, "status").Int())
 		}
 	}
-	if code == "" && isOpenAITopLevelErrorPayload(payload) {
-		code = extractOpenAISSEEventErrorCodePreserveCase(payload)
+	if code == "" && isOpenAITopLevelErrorPayloadWithType(payload, eventType) {
+		code = extractOpenAISSEEventErrorCodePreserveCaseWithType(payload, eventType)
 	}
 	if message == "" {
 		message = extractOpenAISSEErrorMessage(payload)

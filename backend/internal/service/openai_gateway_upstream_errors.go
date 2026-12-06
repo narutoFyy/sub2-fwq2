@@ -611,7 +611,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		})
 		setOpsUpstreamError(c, resp.StatusCode, cyberMsg, truncateString(string(body), 2048))
 		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-		if IsOpenAISSECommitted(c) {
+		if ConsumeOpenAISSECommitted(c) {
 			writeOpenAIErrorResponseAware(c, resp.StatusCode, "invalid_request_error", code, "", cyberMsg)
 		} else {
 			ClearUncommittedOpenAISSEHeaders(c)

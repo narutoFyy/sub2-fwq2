@@ -847,8 +847,44 @@ func appendRawJSON(existing json.RawMessage, fragment string) json.RawMessage {
 	return json.RawMessage(string(existing) + fragment)
 }
 
+func mapResponsesSSEErrorType(statusCode int, code string) string {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "invalid_request_error":
+		return "invalid_request_error"
+	case "rate_limit_error", "rate_limit_exceeded":
+		return "rate_limit_error"
+	case "permission_error":
+		return "permission_error"
+	case "authentication_error":
+		return "authentication_error"
+	}
+	switch statusCode {
+	case http.StatusBadRequest:
+		return "invalid_request_error"
+	case http.StatusUnauthorized:
+		return "authentication_error"
+	case http.StatusForbidden:
+		return "permission_error"
+	case http.StatusTooManyRequests:
+		return "rate_limit_error"
+	default:
+		return "server_error"
+	}
+}
+
 // writeResponsesError writes an error response in OpenAI Responses API format.
+// Once HTTP 200 SSE is already committed on the request (e.g. after keepalive
+// prior to cross-protocol failover), it delegates to protocol-aware SSE
+// termination instead of appending raw JSON onto the SSE stream.
 func writeResponsesError(c *gin.Context, statusCode int, code, message string) {
+	if c == nil {
+		return
+	}
+	if ConsumeOpenAISSECommitted(c) {
+		writeOpenAIErrorResponseAware(c, statusCode, mapResponsesSSEErrorType(statusCode, code), code, "", message)
+		return
+	}
+	ClearUncommittedOpenAISSEHeaders(c)
 	MarkResponseCommitted(c)
 	c.JSON(statusCode, gin.H{
 		"error": gin.H{

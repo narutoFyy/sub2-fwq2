@@ -92,14 +92,36 @@ func SanitizeOpenAICapacityShedClientCode(code string) string {
 	}
 }
 
+// ConsumeOpenAISSECommitted atomically stops any request-level keepalive first
+// (establishing happens-before with the keepalive goroutine) and then reports
+// whether HTTP 200 text/event-stream headers/bytes have already been committed.
+func ConsumeOpenAISSECommitted(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	keepaliveCommitted := StopOpenAICompactSSEKeepaliveCommitted(c)
+	if keepaliveCommitted || IsOpenAISSECommitted(c) {
+		return true
+	}
+	if c.Writer != nil && c.Writer.Written() &&
+		strings.Contains(strings.ToLower(c.Writer.Header().Get("Content-Type")), "text/event-stream") {
+		MarkOpenAISSECommitted(c)
+		return true
+	}
+	return false
+}
+
 // WriteOpenAIChatCompletionsSSEError writes exactly one Chat Completions SSE
 // terminal error frame (data: {"error":...}\n\ndata: [DONE]\n\n) onto an already
 // committed HTTP 200 SSE stream and marks terminal error delivery complete.
 func WriteOpenAIChatCompletionsSSEError(c *gin.Context, statusCode int, errType, errCode, param, message string) bool {
-	if c == nil || c.Writer == nil || IsOpenAISSETerminalErrorDelivered(c) {
+	if c == nil || c.Writer == nil {
 		return false
 	}
 	StopOpenAICompactSSEKeepaliveCommitted(c)
+	if IsOpenAISSETerminalErrorDelivered(c) {
+		return false
+	}
 	MarkResponseCommitted(c)
 	MarkOpenAISSECommitted(c)
 	MarkOpenAISSETerminalErrorDelivered(c)
@@ -144,8 +166,7 @@ func writeOpenAIErrorResponseAware(c *gin.Context, statusCode int, errType, errC
 	errType = firstNonEmpty(strings.TrimSpace(errType), "upstream_error")
 	errCode = strings.TrimSpace(errCode)
 	param = strings.TrimSpace(param)
-	if IsOpenAISSECommitted(c) {
-		StopOpenAICompactSSEKeepaliveCommitted(c)
+	if ConsumeOpenAISSECommitted(c) {
 		if IsOpenAISSETerminalErrorDelivered(c) {
 			return
 		}

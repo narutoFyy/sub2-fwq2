@@ -5,6 +5,7 @@ package handler
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -496,4 +497,462 @@ func TestOpenAISSEE2E_KeepaliveCommittedFailoverWireProtocols(t *testing.T) {
 			})
 		}
 	})
+}
+
+type crossProtocolFailoverAccountRepo struct {
+	overloadFixAccountRepo
+}
+
+func (r crossProtocolFailoverAccountRepo) ListModelAvailabilityCandidates(_ context.Context, _ *int64, _ []string, _ bool) ([]service.Account, error) {
+	return append([]service.Account(nil), r.accounts...), nil
+}
+
+func newCrossProtocolSSEE2EFixture(
+	t *testing.T,
+	groupPlatform string,
+	accounts []service.Account,
+	keepaliveSec int,
+	upstream service.HTTPUpstream,
+	protoMajor int,
+	preCommitKeepalive bool,
+) (*httptest.Server, *http.Client) {
+	t.Helper()
+	cfg := &config.Config{
+		RunMode: config.RunModeSimple,
+		Gateway: config.GatewayConfig{
+			MaxLineSize:             10 * 1024 * 1024,
+			StreamKeepaliveInterval: keepaliveSec,
+		},
+		Security: config.SecurityConfig{
+			URLAllowlist: config.URLAllowlistConfig{Enabled: false},
+		},
+	}
+	repo := crossProtocolFailoverAccountRepo{
+		overloadFixAccountRepo: overloadFixAccountRepo{openAIImagesFailoverAccountRepo{accounts: accounts}},
+	}
+	gatewayService := service.NewOpenAIGatewayService(
+		repo, nil, nil, nil, nil, nil, nil, cfg,
+		nil, nil, nil, nil, nil, upstream, nil, nil, nil, nil, nil, nil, nil, nil,
+	)
+	billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billing.Stop)
+	h := NewOpenAIGatewayHandler(
+		gatewayService,
+		service.NewConcurrencyService(nil),
+		billing,
+		service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg),
+		nil, nil, nil, nil, cfg,
+	)
+	h.maxAccountSwitches = 2
+
+	core, logs := observer.New(zap.DebugLevel)
+	t.Cleanup(func() {
+		if t.Failed() {
+			for _, entry := range logs.All() {
+				t.Logf("LOG [%s] %s %v", entry.Level, entry.Message, entry.ContextMap())
+			}
+		}
+	})
+	router := gin.New()
+	attachAuth := func(c *gin.Context) {
+		c.Request = c.Request.WithContext(logger.IntoContext(c.Request.Context(), zap.New(core)))
+		groupID := int64(3136)
+		c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
+			ID: 101, GroupID: &groupID,
+			Group: &service.Group{ID: groupID, Platform: groupPlatform},
+			User:  &service.User{ID: 100},
+		})
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 100})
+		if preCommitKeepalive {
+			// Drain request body before flushing early HTTP 200 SSE headers so HTTP/1.1
+			// and HTTP/2 request body reads stay intact (mirroring concurrency ping
+			// which always runs after h.Responses reads the request body).
+			rawReqBody, _ := io.ReadAll(c.Request.Body)
+			_ = c.Request.Body.Close()
+			c.Request.Body = io.NopCloser(bytes.NewReader(rawReqBody))
+			c.Writer.Header().Set("Content-Type", "text/event-stream")
+			c.Writer.Header().Set("Cache-Control", "no-cache")
+			c.Writer.Header().Set("Connection", "keep-alive")
+			c.Writer.WriteHeader(http.StatusOK)
+			_, _ = c.Writer.Write([]byte(": keepalive\n\n"))
+			if fl, ok := c.Writer.(http.Flusher); ok {
+				fl.Flush()
+			}
+			service.MarkOpenAISSECommitted(c)
+		}
+		c.Next()
+	}
+	router.POST("/v1/chat/completions", attachAuth, h.ChatCompletions)
+	router.POST("/v1/responses", attachAuth, h.Responses)
+
+	srv := httptest.NewUnstartedServer(router)
+	if protoMajor == 2 {
+		srv.EnableHTTP2 = true
+		srv.StartTLS()
+	} else {
+		srv.Start()
+	}
+	t.Cleanup(srv.Close)
+
+	client := srv.Client()
+	client.Timeout = 15 * time.Second
+	return srv, client
+}
+
+func TestOpenAISSEE2E_CrossProtocolKeepaliveFailover(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	protocols := []struct {
+		name  string
+		major int
+	}{
+		{name: "HTTP1", major: 1},
+		{name: "HTTP2", major: 2},
+	}
+
+	type crossCase struct {
+		name               string
+		groupPlatform      string
+		path               string
+		isChat             bool
+		preCommitKeepalive bool
+		accounts           []service.Account
+		reqBody            string
+		expectCalls        []int64
+		acc2UpstreamBody   string
+		acc2UpstreamCode   int
+		wantWireSubstr     string
+	}
+
+	cases := []crossCase{
+		{
+			name:          "AnthropicNative_Account2_HTTP400",
+			groupPlatform: service.PlatformMiniMax,
+			path:          "/v1/responses",
+			isChat:        false,
+			accounts: []service.Account{
+				{
+					ID: 1, Name: "e2e-minimax-responses-acc1", Platform: service.PlatformMiniMax,
+					Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
+					Concurrency: 1, Priority: 0,
+					Credentials: map[string]any{
+						"api_key":               "cn-key-1",
+						"api_protocol":          service.APIProtocolResponses,
+						"pool_mode":             true,
+						"pool_mode_retry_count": -1,
+					},
+				},
+				{
+					ID: 2, Name: "e2e-minimax-anthropic-acc2", Platform: service.PlatformMiniMax,
+					Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
+					Concurrency: 1, Priority: 1,
+					Credentials: map[string]any{
+						"api_key":       "cn-key-2",
+						"api_protocol":  service.APIProtocolAnthropic,
+						"model_mapping": map[string]any{"gpt-5.1": "MiniMax-Text-01"},
+					},
+				},
+			},
+			reqBody:          `{"model":"gpt-5.1","stream":true,"input":"hello"}`,
+			expectCalls:      []int64{1, 2},
+			acc2UpstreamCode: http.StatusBadRequest,
+			acc2UpstreamBody: `{"type":"error","error":{"type":"invalid_request_error","message":"anthropic native rejected prompt"}}`,
+			wantWireSubstr:   "anthropic native rejected prompt",
+		},
+		{
+			name:          "AnthropicNative_LocalPolicyBlock_Claude55",
+			groupPlatform: service.PlatformMiniMax,
+			path:          "/v1/responses",
+			isChat:        false,
+			accounts: []service.Account{
+				{
+					ID: 1, Name: "e2e-minimax-responses-acc1", Platform: service.PlatformMiniMax,
+					Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
+					Concurrency: 1, Priority: 0,
+					Credentials: map[string]any{
+						"api_key":               "cn-key-1",
+						"api_protocol":          service.APIProtocolResponses,
+						"pool_mode":             true,
+						"pool_mode_retry_count": -1,
+					},
+				},
+				{
+					ID: 2, Name: "e2e-minimax-anthropic-policy-acc2", Platform: service.PlatformMiniMax,
+					Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
+					Concurrency: 1, Priority: 1,
+					Credentials: map[string]any{
+						"api_key":       "cn-key-2",
+						"api_protocol":  service.APIProtocolAnthropic,
+						"model_mapping": map[string]any{"gpt-5.1": "claude-sonnet-5-5"},
+					},
+				},
+			},
+			reqBody:        `{"model":"gpt-5.1","stream":true,"input":"hello","thinking":{"type":"enabled"}}`,
+			expectCalls:    []int64{1},
+			wantWireSubstr: "claude-sonnet-5-5 requires adaptive thinking",
+		},
+		{
+			name:          "OpenCodeGo_UnsupportedModel_Responses",
+			groupPlatform: service.PlatformOpenCodeGo,
+			path:          "/v1/responses",
+			isChat:        false,
+			accounts: []service.Account{
+				{
+					ID: 1, Name: "e2e-opencode-go-acc1", Platform: service.PlatformOpenCodeGo,
+					Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
+					Concurrency: 1, Priority: 0,
+					Credentials: map[string]any{"api_key": "ocg-key-1", "pool_mode": true, "pool_mode_retry_count": -1},
+				},
+				{
+					ID: 2, Name: "e2e-opencode-go-acc2", Platform: service.PlatformOpenCodeGo,
+					Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
+					Concurrency: 1, Priority: 1,
+					Credentials: map[string]any{
+						"api_key":       "ocg-key-2",
+						"model_mapping": map[string]any{"gpt-5.6-luna": "gemini-2.5-pro"},
+					},
+				},
+			},
+			reqBody:        `{"model":"gpt-5.6-luna","stream":true,"input":"hello"}`,
+			expectCalls:    []int64{1},
+			wantWireSubstr: "not supported on OpenCode standard gateway",
+		},
+		{
+			name:          "OpenCodeGo_UnsupportedModel_Chat",
+			groupPlatform: service.PlatformOpenCodeGo,
+			path:          "/v1/chat/completions",
+			isChat:        true,
+			accounts: []service.Account{
+				{
+					ID: 1, Name: "e2e-opencode-go-chat-acc1", Platform: service.PlatformOpenCodeGo,
+					Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
+					Concurrency: 1, Priority: 0,
+					Credentials: map[string]any{"api_key": "ocg-key-1", "pool_mode": true, "pool_mode_retry_count": -1},
+				},
+				{
+					ID: 2, Name: "e2e-opencode-go-chat-acc2", Platform: service.PlatformOpenCodeGo,
+					Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
+					Concurrency: 1, Priority: 1,
+					Credentials: map[string]any{
+						"api_key":       "ocg-key-2",
+						"model_mapping": map[string]any{"gpt-5.6-luna": "gemini-2.5-pro"},
+					},
+				},
+			},
+			reqBody:        `{"model":"gpt-5.6-luna","stream":true,"messages":[{"role":"user","content":"hello"}]}`,
+			expectCalls:    []int64{1},
+			wantWireSubstr: "not supported on OpenCode standard gateway",
+		},
+		{
+			name:               "Grok_InvalidClientTools_PostKeepalive",
+			groupPlatform:      service.PlatformGrok,
+			path:               "/v1/responses",
+			isChat:             false,
+			preCommitKeepalive: true,
+			accounts: []service.Account{
+				{
+					ID: 1, Name: "e2e-grok-acc1", Platform: service.PlatformGrok,
+					Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
+					Concurrency: 1, Priority: 0,
+					Credentials: map[string]any{"api_key": "xai-key-1", "access_token": "xai-key-1"},
+				},
+			},
+			reqBody:        `{"model":"grok-4.6","stream":true,"input":"hello","tools":[{"type":"function","name":"dup"},{"type":"custom","name":"dup","format":{"type":"text"}}]}`,
+			expectCalls:    nil,
+			wantWireSubstr: "conflicts with a function tool",
+		},
+	}
+
+	for _, proto := range protocols {
+		for _, tc := range cases {
+			t.Run(proto.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				pipeR, pipeW := io.Pipe()
+				keepaliveObserved := make(chan struct{})
+				var keepaliveOnce sync.Once
+
+				upstream := &sseE2EUpstream{
+					fn: func(_ *http.Request, accountID int64) (*http.Response, error) {
+						if accountID == 1 {
+							go func() {
+								// Wait until keepalive commits HTTP 200 SSE before emitting
+								// the pre-output overload error so 0-token failover stays legal
+								// across all adapters (even those that don't stage response.created).
+								select {
+								case <-keepaliveObserved:
+								case <-time.After(8 * time.Second):
+								}
+								_, _ = io.WriteString(pipeW, "event: error\ndata: {\"code\":\"slow_down\",\"message\":\"Please try again later\"}\n\n")
+								_ = pipeW.Close()
+							}()
+							return &http.Response{
+								StatusCode: http.StatusOK,
+								Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+								Body:       pipeR,
+							}, nil
+						}
+						if tc.acc2UpstreamCode > 0 {
+							return &http.Response{
+								StatusCode: tc.acc2UpstreamCode,
+								Header:     http.Header{"Content-Type": []string{"application/json"}},
+								Body:       io.NopCloser(strings.NewReader(tc.acc2UpstreamBody)),
+							}, nil
+						}
+						return nil, io.ErrUnexpectedEOF
+					},
+				}
+
+				srv, client := newCrossProtocolSSEE2EFixture(t, tc.groupPlatform, tc.accounts, 1, upstream, proto.major, tc.preCommitKeepalive)
+				req, err := http.NewRequest(http.MethodPost, srv.URL+tc.path, bytes.NewReader([]byte(tc.reqBody)))
+				require.NoError(t, err)
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("User-Agent", "codex_cli_rs/0.1")
+
+				resp, err := client.Do(req)
+				require.NoError(t, err)
+				defer resp.Body.Close()
+
+				require.Equal(t, proto.major, resp.ProtoMajor)
+				require.Equal(t, http.StatusOK, resp.StatusCode)
+				require.Contains(t, strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+
+				var rawBuf strings.Builder
+				reader := bufio.NewReader(resp.Body)
+				for {
+					line, readErr := reader.ReadString('\n')
+					if line != "" {
+						rawBuf.WriteString(line)
+						if strings.HasPrefix(line, ":") {
+							keepaliveOnce.Do(func() { close(keepaliveObserved) })
+						}
+					}
+					if readErr == io.EOF {
+						break
+					}
+					require.NoError(t, readErr)
+				}
+				select {
+				case <-keepaliveObserved:
+				default:
+					t.Fatalf("expected live keepalive ping before cross-protocol error; body=%q", rawBuf.String())
+				}
+
+				rawBody := rawBuf.String()
+				frames := parseStrictSSEStream(t, rawBody)
+				require.NotEmpty(t, frames)
+				require.Contains(t, rawBody, tc.wantWireSubstr, "expected Account 2 cross-protocol error message in wire SSE; body=%q", rawBody)
+				require.Equal(t, tc.expectCalls, upstream.callIDs())
+
+				if tc.isChat {
+					errFrames := 0
+					doneCount := 0
+					for _, fr := range frames {
+						for _, d := range fr.Data {
+							if d == "[DONE]" {
+								doneCount++
+								continue
+							}
+							if gjson.Valid(d) && gjson.Get(d, "error").Exists() {
+								errFrames++
+							}
+						}
+					}
+					require.Equal(t, 1, errFrames, "expected single Chat SSE error frame; body=%q", rawBody)
+					require.Equal(t, 1, doneCount, "expected single [DONE]; body=%q", rawBody)
+					require.Equal(t, []string{"[DONE]"}, frames[len(frames)-1].Data)
+				} else {
+					failedCount := 0
+					for _, fr := range frames {
+						if fr.Event == "response.failed" {
+							failedCount++
+							require.Len(t, fr.Data, 1)
+							var obj map[string]any
+							require.NoError(t, json.Unmarshal([]byte(fr.Data[0]), &obj))
+							require.Equal(t, "response.failed", obj["type"])
+							require.Equal(t, "failed", gjson.Get(fr.Data[0], "response.status").String())
+						}
+					}
+					require.Equal(t, 1, failedCount, "expected single response.failed frame; body=%q", rawBody)
+					require.Equal(t, "response.failed", frames[len(frames)-1].Event)
+				}
+			})
+		}
+	}
+}
+
+func TestOpenAISSEE2E_KeepaliveFirstBeatRaceHandler(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	for _, isChat := range []bool{false, true} {
+		mode := "responses"
+		if isChat {
+			mode = "chat"
+		}
+		t.Run(mode, func(t *testing.T) {
+			sawKeepaliveCommitted := 0
+			sawJSONFallback := 0
+			for iter := 0; iter < 80; iter++ {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				path := "/v1/responses"
+				if isChat {
+					path = "/v1/chat/completions"
+				}
+				c.Request = httptest.NewRequest(http.MethodPost, path, nil)
+				c.Request.Header.Set("User-Agent", "codex_cli_rs/0.1")
+
+				service.MarkOpenAICompactClientStream(c)
+				h := &OpenAIGatewayHandler{cfg: &config.Config{}}
+				stop := service.StartOpenAICompactSSEKeepalive(c, time.Millisecond)
+
+				var wg sync.WaitGroup
+				wg.Add(1)
+				go func(i int) {
+					defer wg.Done()
+					switch i % 4 {
+					case 0:
+						time.Sleep(100 * time.Microsecond)
+					case 1, 2:
+						time.Sleep(time.Duration(850+(i%5)*75) * time.Microsecond)
+					case 3:
+						time.Sleep(3 * time.Millisecond)
+					}
+					h.errorResponse(c, http.StatusBadGateway, "upstream_error", "race test failure")
+				}(iter)
+				wg.Wait()
+				stop()
+
+				rawBody := rec.Body.String()
+				if strings.HasPrefix(rawBody, ":") {
+					sawKeepaliveCommitted++
+					require.Equal(t, http.StatusOK, rec.Code)
+					require.Contains(t, strings.ToLower(rec.Header().Get("Content-Type")), "text/event-stream")
+					frames := parseStrictSSEStream(t, rawBody)
+					require.NotEmpty(t, frames)
+					if isChat {
+						doneCount := 0
+						for _, fr := range frames {
+							for _, d := range fr.Data {
+								if d == "[DONE]" {
+									doneCount++
+								}
+							}
+						}
+						require.Equal(t, 1, doneCount, "body=%q", rawBody)
+					} else {
+						require.Equal(t, "response.failed", frames[len(frames)-1].Event, "body=%q", rawBody)
+					}
+				} else {
+					sawJSONFallback++
+					require.Equal(t, http.StatusBadGateway, rec.Code)
+					var decoded map[string]any
+					require.NoError(t, json.Unmarshal([]byte(rawBody), &decoded), "body=%q", rawBody)
+					require.True(t, gjson.Get(rawBody, "error").Exists())
+				}
+			}
+			require.Greater(t, sawKeepaliveCommitted, 0, "expected keepalive-committed branch in handler race test")
+			require.Greater(t, sawJSONFallback, 0, "expected pre-commit JSON branch in handler race test")
+		})
+	}
 }

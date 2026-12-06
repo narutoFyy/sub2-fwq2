@@ -123,8 +123,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	firstOutputProgressObserved := false
 	bufferedWriter := bufio.NewWriterSize(w, 4*1024)
 	var firstOutputStage *openAIFirstOutputStage
+	singleEventMaxBytes := openAIFirstOutputSingleEventMaxBytes(s.cfg, maxLineSize)
 	if stageFirstOutput {
-		firstOutputStage = newDefaultOpenAIFirstOutputStage()
+		firstOutputStage = newOpenAIFirstOutputStage(int64(openAIFirstOutputStageMaxBytes) + int64(singleEventMaxBytes))
 		defer func() {
 			if err := firstOutputStage.Close(); err != nil {
 				logger.LegacyPrintf("service.openai_gateway", "OpenAI first-output staging cleanup failed: account=%d model=%s error=%v", account.ID, originalModel, err)
@@ -285,41 +286,19 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		clientDisconnected = true
 		logger.LegacyPrintf("service.openai_gateway", "Client disconnected during streaming, continuing to drain upstream for billing")
 	}
-	// flushFirstOutputStageOnOverflow flushes previously completed staged SSE
-	// events in order at a complete SSE event boundary when cumulative staging
-	// reaches openAIFirstOutputStageMaxBytes, locks clientOutputStarted=true, and
-	// replays any in-progress partial event into bufferedWriter so the stream
-	// continues without dropping frames or retrying healthy accounts.
-	flushFirstOutputStageOnOverflow := func(incomingBytes int) {
-		if clientDisconnected || firstOutputStage == nil || firstOutputStage.closed || stageCompletedOffset <= 0 {
-			return
+	// checkPreOutputSingleEventLimit validates that the active unclosed SSE
+	// event stays within its independent safety budget before writing any bytes
+	// to the client, ensuring oversized single events fail over cleanly.
+	checkPreOutputSingleEventLimit := func(incomingBytes int) bool {
+		if clientDisconnected || firstOutputStage == nil || firstOutputStage.closed || clientOutputStarted {
+			return true
 		}
-		if !firstOutputStage.WillExceedLimit(incomingBytes) {
-			return
+		currentEventBytes := firstOutputStage.Buffered() - stageCompletedOffset
+		if currentEventBytes+int64(incomingBytes) > int64(singleEventMaxBytes) {
+			handlePendingWriteError(errOpenAIFirstOutputStageLimit)
+			return false
 		}
-		applyAttemptResponseHeaders()
-		tail, err := firstOutputStage.CommitPrefixTo(w, stageCompletedOffset)
-		stageCompletedOffset = 0
-		firstOutputScanGuard.Store(false)
-		firstOutputProgressObserved = true
-		stopFirstOutputTimer()
-		if err != nil {
-			clientDisconnected = true
-			logger.LegacyPrintf("service.openai_gateway", "Client disconnected during staging overflow flush: account=%d model=%s error=%v", account.ID, originalModel, err)
-			return
-		}
-		clientOutputStarted = true
-		MarkOpenAISSECommitted(c)
-		flusher.Flush()
-		lastDownstreamWriteAt = time.Now()
-		if len(tail) > 0 {
-			if _, writeErr := bufferedWriter.Write(tail); writeErr != nil {
-				clientDisconnected = true
-				logger.LegacyPrintf("service.openai_gateway", "Client disconnected writing partial staged event after overflow flush")
-				return
-			}
-			eventShouldFlush = true
-		}
+		return true
 	}
 	completeGuardedEvent := func(queueDrained bool) {
 		completedProgressEvent := eventStartsClientOutput
@@ -426,7 +405,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		if codexFailureTerminal && sawBareError && !sawResponseFailed && !clientDisconnected {
 			applyAttemptResponseHeaders()
 			if !IsOpenAISSETerminalErrorDelivered(c) {
-				if _, err := writePendingString(buildOpenAIResponseFailedSSE(responseID, originalModel, createdAtStamper.Value(), bareErrorPayload, failedMessage)); err != nil {
+				if _, err := writePendingString(buildOpenAIResponseFailedSSEWithType(responseID, originalModel, createdAtStamper.Value(), bareErrorPayload, "error", failedMessage)); err != nil {
 					handlePendingWriteError(err)
 				} else {
 					failureDelivered = true
@@ -612,28 +591,29 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if !capacityFailoverSuppressedLogged && account != nil && account.Platform == PlatformOpenAI &&
 				(eventType == "error" || eventType == "response.failed") &&
 				openAIStreamClientOutputStarted(c, clientOutputStarted) &&
-				isOpenAIUpstreamCapacityShedEvent(dataBytes) {
+				isOpenAIUpstreamCapacityShedEventWithType(dataBytes, eventType) {
 				logOpenAICapacityFailoverSuppressed(ctx, account, "native_sse", upstreamRequestID, eventType)
 				capacityFailoverSuppressedLogged = true
 			}
 			cyberHit := false
 			if eventType == "response.failed" || eventType == "error" {
+				classifyData := openAIStreamEventClassificationPayload(dataBytes, eventType)
 				if codexFailureTerminal && eventType == "error" {
 					sawBareError = true
-					bareErrorPayload = append(bareErrorPayload[:0], dataBytes...)
+					bareErrorPayload = append(bareErrorPayload[:0], classifyData...)
 					suppressCurrentEvent = true
 				} else if codexFailureTerminal && eventType == "response.failed" {
 					sawResponseFailed = true
 				}
-				failedMessage = extractOpenAISSEErrorMessage(dataBytes)
+				failedMessage = extractOpenAISSEErrorMessage(classifyData)
 				if failedMessage == "" {
 					failedMessage = "Upstream response failed"
 				}
 				// response.failed 自带上游已消耗的 usage（input token 通常已扣）；必须先解析
 				// 再打 cyber 标记，否则 mark 记到的是解析前的 0，导致流式 cyber 按 0 token 计费
 				// 而漏记真实用量。对齐 WS V2 / Chat 流式路径（均先解析 usage 再 Mark）。
-				s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
-				if hit, code, msg := detectOpenAICyberPolicy(dataBytes); hit {
+				s.parseSSEUsageBytesWithType(classifyData, eventType, usage)
+				if hit, code, msg := detectOpenAICyberPolicy(classifyData); hit {
 					cyberHit = true
 					MarkOpsCyberPolicy(c, CyberPolicyMark{
 						Code:           code,
@@ -646,7 +626,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				}
 				outputStarted := openAIStreamClientOutputStarted(c, clientOutputStarted)
 				if !outputStarted && !cyberHit {
-					if compactErr := newOpenAICompactFallbackSignal(c, dataBytes, failedMessage); compactErr != nil {
+					if compactErr := newOpenAICompactFallbackSignal(c, classifyData, failedMessage); compactErr != nil {
 						sawFailedEvent = true
 						streamEarlyErr = compactErr
 						return
@@ -658,40 +638,40 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 						// Defer account health updates so the pair is applied once.
 						bareErrorAccountSideEffectsPending = true
 					} else {
-						s.handleOpenAIStreamTerminalAccountSideEffects(c, account, dataBytes, failedMessage, resp.Header, mappedModel)
+						s.handleOpenAIStreamTerminalAccountSideEffects(c, account, classifyData, failedMessage, resp.Header, mappedModel)
 						bareErrorAccountSideEffectsPending = false
 					}
 					if eventType == "response.failed" {
 						// Once semantic output is committed, failover replay is unsafe. Keep
 						// the terminal event on the existing stream, but retain the upstream
 						// request ID and payload for operations diagnostics.
-						s.recordOpenAIStreamUpstreamError(c, account, false, upstreamRequestID, "stream_failed", dataBytes, failedMessage)
+						s.recordOpenAIStreamUpstreamError(c, account, false, upstreamRequestID, "stream_failed", classifyData, failedMessage)
 					}
 				}
 				if !outputStarted {
 					shouldFailover := false
 					if !cyberHit {
 						if eventType == "error" {
-							shouldFailover = openAIStreamErrorEventShouldFailover(dataBytes, failedMessage)
+							shouldFailover = openAIStreamErrorEventShouldFailoverWithType(dataBytes, eventType, failedMessage)
 						} else {
-							shouldFailover = openAIStreamFailedEventShouldFailover(dataBytes, failedMessage)
+							shouldFailover = openAIStreamFailedEventShouldFailover(classifyData, failedMessage)
 						}
 					}
 					if shouldFailover {
 						sawFailedEvent = true
-						streamEarlyErr = s.newOpenAIStreamFailoverErrorWithModel(c, account, false, upstreamRequestID, dataBytes, failedMessage, mappedModel, resp.Header)
+						streamEarlyErr = s.newOpenAIStreamFailoverErrorWithModel(c, account, false, upstreamRequestID, classifyData, failedMessage, mappedModel, resp.Header)
 						return
 					}
 					if !cyberHit && !sawBareError {
-						if status, errType, errMsg, matched := applyOpenAIStreamFailedErrorPassthroughRule(c, account.Platform, dataBytes, failedMessage); matched {
+						if status, errType, errMsg, matched := applyOpenAIStreamFailedErrorPassthroughRule(c, account.Platform, classifyData, failedMessage); matched {
 							sawFailedEvent = true
 							// 命中透传规则也要记录 ops 上游错误事件（对齐 CC/Messages 与
 							// antigravity 先例），否则透传命中的 failed 在监控中不可见。
-							s.recordOpenAIStreamUpstreamError(c, account, false, upstreamRequestID, "http_error", dataBytes, failedMessage)
+							s.recordOpenAIStreamUpstreamError(c, account, false, upstreamRequestID, "http_error", classifyData, failedMessage)
 							if firstOutputProgressObserved {
 								stopFirstOutputTimer()
 							}
-							if writeOpenAIStreamPassthroughRuleError(c, w, flusher, status, errType, errMsg, responseID, originalModel, createdAtStamper.Value(), dataBytes) {
+							if writeOpenAIStreamPassthroughRuleError(c, w, flusher, status, errType, errMsg, responseID, originalModel, createdAtStamper.Value(), classifyData) {
 								clientOutputStarted = true
 								firstOutputScanGuard.Store(false)
 								firstOutputProgressObserved = true
@@ -814,7 +794,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					shouldFlush = true
 				}
 				eventShouldFlush = eventShouldFlush || shouldFlush
-				flushFirstOutputStageOnOverflow(len(line) + 1)
+				if !checkPreOutputSingleEventLimit(len(line) + 1) {
+					return
+				}
 				if clientDisconnected {
 					return
 				}
@@ -868,8 +850,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				return
 			}
 			if !clientDisconnected {
-				flushFirstOutputStageOnOverflow(1)
-				if !clientDisconnected {
+				if checkPreOutputSingleEventLimit(1) && !clientDisconnected {
 					if _, err := writePendingString("\n"); err != nil {
 						handlePendingWriteError(err)
 					} else if firstOutputStage != nil && !firstOutputStage.closed {
@@ -1138,7 +1119,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				lastDownstreamWriteAt = time.Now()
 				continue
 			}
-			if _, err := writePendingString(":\n\n"); err != nil {
+			keepaliveOnly := pendingBytes() == 0
+			n, err := writePendingString(":\n\n")
+			if err != nil {
 				clientDisconnected = true
 				logger.LegacyPrintf("service.openai_gateway", "Client disconnected during streaming, continuing to drain upstream for billing")
 				continue
@@ -1147,6 +1130,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				clientDisconnected = true
 				logger.LegacyPrintf("service.openai_gateway", "Client disconnected during keepalive flush, continuing to drain upstream for billing")
 			} else {
+				if keepaliveOnly && !clientOutputStarted {
+					recordOpenAIStreamKeepaliveBytes(c, n)
+				}
 				lastDownstreamWriteAt = time.Now()
 			}
 		}
@@ -1864,8 +1850,8 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		}
 	}
 
-	body = sanitizeOpenAIFailedResponseForClient(body)
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
+		body = sanitizeOpenAIFailedResponseForClient(body)
 		c.Data(resp.StatusCode, contentType, body)
 	}
 
@@ -1977,8 +1963,8 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 			contentType = "text/event-stream"
 		}
 	}
-	body = sanitizeOpenAIFailedResponseForClient(body)
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
+		body = sanitizeOpenAIFailedResponseForClient(body)
 		// 上游的 Content-Type（text/event-stream）已复制到响应头，而 c.Data
 		// 不会覆盖已存在的 Content-Type，这里需显式设置为聚合后的类型。
 		c.Writer.Header().Set("Content-Type", contentType)
@@ -2029,6 +2015,10 @@ func extractOpenAISSEErrorMessage(payload []byte) string {
 // Capacity-shedding codes are normalized to the retryable client code and
 // upstream error.headers / misalignment fields are never copied to the output.
 func buildOpenAIResponseFailedPayload(responseID, model string, createdAt int64, source []byte, fallbackMessage string, synthesizeEmptyID bool) []byte {
+	return buildOpenAIResponseFailedPayloadWithType(responseID, model, createdAt, source, "", fallbackMessage, synthesizeEmptyID)
+}
+
+func buildOpenAIResponseFailedPayloadWithType(responseID, model string, createdAt int64, source []byte, eventType, fallbackMessage string, synthesizeEmptyID bool) []byte {
 	responseID = strings.TrimSpace(responseID)
 	if responseID == "" && synthesizeEmptyID {
 		responseID = "resp_" + strings.ReplaceAll(uuid.NewString(), "-", "")
@@ -2037,7 +2027,7 @@ func buildOpenAIResponseFailedPayload(responseID, model string, createdAt int64,
 	if errorType == "" {
 		errorType = strings.TrimSpace(gjson.GetBytes(source, "response.error.type").String())
 	}
-	code := extractOpenAISSEEventErrorCodePreserveCase(source)
+	code := extractOpenAISSEEventErrorCodePreserveCaseWithType(source, eventType)
 	message := extractOpenAISSEErrorMessage(source)
 	if message == "" {
 		message = strings.TrimSpace(fallbackMessage)
@@ -2045,7 +2035,7 @@ func buildOpenAIResponseFailedPayload(responseID, model string, createdAt int64,
 	if message == "" {
 		message = "Upstream response failed"
 	}
-	if isOpenAIUpstreamCapacityShedEvent(source) || isOpenAICapacityShedMessage(message) {
+	if isOpenAIUpstreamCapacityShedEventWithType(source, eventType) || isOpenAICapacityShedMessage(message) {
 		lowerCode := strings.ToLower(code)
 		if lowerCode == "" || lowerCode == "server_is_overloaded" || lowerCode == "slow_down" {
 			code = openAICapacityShedRetryableClientCode
@@ -2091,7 +2081,11 @@ func buildOpenAIResponseFailedPayload(responseID, model string, createdAt int64,
 // stream that ended on a bare error. created_at and sequence_number are always
 // written: strict clients (grok-build, Codex) reject the frame without them.
 func buildOpenAIResponseFailedSSE(responseID, model string, createdAt int64, source []byte, fallbackMessage string) string {
-	payload := buildOpenAIResponseFailedPayload(responseID, model, createdAt, source, fallbackMessage, true)
+	return buildOpenAIResponseFailedSSEWithType(responseID, model, createdAt, source, "", fallbackMessage)
+}
+
+func buildOpenAIResponseFailedSSEWithType(responseID, model string, createdAt int64, source []byte, eventType, fallbackMessage string) string {
+	payload := buildOpenAIResponseFailedPayloadWithType(responseID, model, createdAt, source, eventType, fallbackMessage, true)
 	return "event: response.failed\ndata: " + string(payload) + "\n\n"
 }
 
@@ -2236,7 +2230,7 @@ func sanitizeOpenAIErrorOrFailedEventForWSClient(payload []byte, eventType strin
 		return payload
 	}
 	updated := payload
-	if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(updated); changed {
+	if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeWithTypeForClient(updated, eventType); changed {
 		updated = rewritten
 	}
 	if stripped, ok := stripOpenAIErrorHeadersForClientEvent(updated, eventType); ok {
@@ -2258,7 +2252,7 @@ func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string
 	// 容量降载码对 Codex CLI 是致命错误；事件既然要写给客户端（failover 已不可用），
 	// 就改写为客户端可重试的错误码。error 帧与 response.failed 都要改：上游降载
 	// 总是先推 error 帧再收 failed，两帧携带同一个错误。
-	if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(updated); changed {
+	if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeWithTypeForClient(updated, eventType); changed {
 		updated = rewritten
 	}
 	next, ok := stripOpenAIErrorHeadersForClientEvent(updated, eventType)

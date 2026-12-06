@@ -62,7 +62,7 @@ func writeOpenAICompactSSEBridge(c *gin.Context, statusCode int, finalResponse [
 	}
 	// 先停心跳再写回，避免注释行与最终事件交错；停止后经互斥锁与心跳
 	// goroutine 建立 happens-before，可安全接管 ResponseWriter。
-	committed := StopOpenAICompactSSEKeepaliveCommitted(c)
+	committed := ConsumeOpenAISSECommitted(c)
 	if statusCode < 200 || statusCode >= 300 {
 		if committed {
 			writeOpenAICompactSSEFailure(c, statusCode, finalResponse)
@@ -89,6 +89,23 @@ func writeOpenAICompactSSEBridge(c *gin.Context, statusCode int, finalResponse [
 	_, _ = c.Writer.Write(payload)
 	c.Writer.Flush()
 	MarkOpenAISSECommitted(c)
+	if strings.EqualFold(strings.TrimSpace(gjson.GetBytes(finalResponse, "status").String()), "failed") {
+		sanitized := sanitizeOpenAIFailedResponseForClient(finalResponse)
+		errType := firstNonEmpty(strings.TrimSpace(gjson.GetBytes(sanitized, "error.type").String()), "upstream_error")
+		errCode := extractOpenAISSEEventErrorCodePreserveCase(sanitized)
+		errMsg := extractOpenAISSEErrorMessage(sanitized)
+		if errMsg == "" {
+			errMsg = "Upstream response failed"
+		}
+		rawMsg := extractOpenAISSEErrorMessage(finalResponse)
+		if rawMsg == "" {
+			rawMsg = errMsg
+		}
+		intendedStatus := openAIStreamFailureStatus(finalResponse, rawMsg)
+		MarkResponseCommitted(c)
+		MarkOpenAISSETerminalErrorDelivered(c)
+		MarkOpsStreamFailure(c, errType, errCode, errMsg, intendedStatus)
+	}
 	return true
 }
 
@@ -197,7 +214,8 @@ func buildOpenAICompactSSEPayload(finalResponse []byte) ([]byte, bool) {
 	if err := json.Compact(&compacted, finalResponse); err != nil {
 		return nil, false
 	}
-	response := compacted.Bytes()
+	response := sanitizeOpenAIFailedResponseForClient(compacted.Bytes())
+	status := strings.ToLower(strings.TrimSpace(gjson.GetBytes(response, "status").String()))
 	root := gjson.ParseBytes(response)
 	if strings.TrimSpace(root.Get("id").String()) == "" {
 		next, err := sjson.SetBytes(response, "id", "resp_"+strings.ReplaceAll(uuid.NewString(), "-", ""))
@@ -248,11 +266,17 @@ func buildOpenAICompactSSEPayload(finalResponse []byte) ([]byte, bool) {
 		outputIndex++
 	}
 
-	completed, err := sjson.SetRawBytes([]byte(`{"type":"response.completed"}`), "response", response)
+	terminalType := "response.completed"
+	terminalBase := []byte(`{"type":"response.completed"}`)
+	if status == "failed" {
+		terminalType = "response.failed"
+		terminalBase = []byte(`{"type":"response.failed"}`)
+	}
+	terminalEvent, err := sjson.SetRawBytes(terminalBase, "response", response)
 	if err != nil {
 		return nil, false
 	}
-	if !appendEvent("response.completed", completed) {
+	if !appendEvent(terminalType, terminalEvent) {
 		return nil, false
 	}
 	return buf.Bytes(), true

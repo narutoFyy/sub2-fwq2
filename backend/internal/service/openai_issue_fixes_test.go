@@ -3,6 +3,7 @@
 package service
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -11,7 +12,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
@@ -252,13 +255,15 @@ func TestOpenAINonStreamingFailedSanitization(t *testing.T) {
 		for _, tc := range []struct {
 			inCode        string
 			wantCode      string
+			wantOpsStatus int
 			compactBridge bool
 		}{
 			{inCode: "server_is_overloaded", wantCode: "server_error", compactBridge: false},
-			{inCode: "slow_down", wantCode: "server_error", compactBridge: true},
+			{inCode: "slow_down", wantCode: "server_error", wantOpsStatus: http.StatusServiceUnavailable, compactBridge: true},
 			{inCode: "rate_limit_exceeded", wantCode: "rate_limit_exceeded", compactBridge: false},
+			{inCode: "rate_limit_exceeded", wantCode: "rate_limit_exceeded", wantOpsStatus: http.StatusTooManyRequests, compactBridge: true},
 		} {
-			t.Run(tc.inCode, func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/compact_%t", tc.inCode, tc.compactBridge), func(t *testing.T) {
 				raw := makeFailedJSON(tc.inCode)
 				upstream := &overloadFixHTTPUpstream{
 					fn: func(_ *http.Request, _ int64) (*http.Response, error) {
@@ -296,8 +301,29 @@ func TestOpenAINonStreamingFailedSanitization(t *testing.T) {
 				require.NotContains(t, out, "headers")
 				require.NotContains(t, out, "misalignment")
 				if tc.compactBridge {
-					require.Contains(t, out, `"code":"`+tc.wantCode+`"`)
-					require.Contains(t, out, `"input_tokens":15`)
+					require.Equal(t, http.StatusOK, rec.Code)
+					require.Contains(t, strings.ToLower(rec.Header().Get("Content-Type")), "text/event-stream")
+					require.NotContains(t, out, "response.completed", "failed compact response must never emit response.completed")
+					require.Contains(t, out, "event: response.failed\n")
+					events := parseCompactBridgeSSE(t, out)
+					require.NotEmpty(t, events)
+					last := events[len(events)-1]
+					require.Equal(t, "response.failed", last[0])
+					require.Equal(t, "failed", gjson.Get(last[1], "response.status").String())
+					require.Equal(t, "resp_ns_failed", gjson.Get(last[1], "response.id").String())
+					require.Equal(t, tc.wantCode, gjson.Get(last[1], "response.error.code").String())
+					require.Equal(t, int64(15), gjson.Get(last[1], "response.usage.input_tokens").Int())
+					require.Equal(t, int64(2), gjson.Get(last[1], "response.usage.output_tokens").Int())
+					require.Equal(t, int64(17), gjson.Get(last[1], "response.usage.total_tokens").Int())
+					require.True(t, IsOpenAISSETerminalErrorDelivered(c))
+
+					opsRaw, exists := c.Get(OpsStreamErrorKey)
+					require.True(t, exists, "compact failed bridge must record OpsStreamError")
+					opsErr, ok := opsRaw.(OpsStreamError)
+					require.True(t, ok)
+					require.True(t, opsErr.CountTowardsSLA)
+					require.Equal(t, tc.wantCode, opsErr.Code)
+					require.Equal(t, tc.wantOpsStatus, opsErr.IntendedStatus)
 				} else {
 					require.Equal(t, tc.wantCode, gjson.Get(out, "error.code").String())
 					require.False(t, gjson.Get(out, "error.headers").Exists())
@@ -520,4 +546,369 @@ func TestOpenAITopLevelErrorSlowDownNormalization(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestOpenAIEventErrorOmittedTypeClassificationAndSanitization(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	// Non-hint message: classification must rely strictly on event: error + root code.
+	slowDownOmittedType := []byte(`{"code":"slow_down","message":"Please try again later","headers":{"retry-after":"357"},"misalignment":{"score":9}}`)
+	overloadedOmittedType := []byte(`{"code":"server_is_overloaded","message":"Please try again later","headers":{"retry-after":"400"}}`)
+	rateLimitOmittedType := []byte(`{"code":"rate_limit_exceeded","message":"Quota exhausted","headers":{"retry-after":"60"}}`)
+
+	t.Run("event_type_aware_helpers", func(t *testing.T) {
+		require.True(t, isOpenAITopLevelErrorPayloadWithType(slowDownOmittedType, "error"))
+		require.False(t, isOpenAITopLevelErrorPayload(slowDownOmittedType))
+		require.Equal(t, "slow_down", openAIStreamFailedEventErrorCodeWithType(slowDownOmittedType, "error"))
+		require.Equal(t, "server_is_overloaded", openAIStreamFailedEventErrorCodeWithType(overloadedOmittedType, "error"))
+		require.True(t, isOpenAIUpstreamCapacityShedEventWithType(slowDownOmittedType, "error"))
+		require.True(t, isOpenAIUpstreamCapacityShedEventWithType(overloadedOmittedType, "error"))
+		require.False(t, isOpenAIUpstreamCapacityShedEventWithType(rateLimitOmittedType, "error"))
+		require.True(t, openAIStreamErrorEventShouldFailoverWithType(slowDownOmittedType, "error", "Please try again later"))
+		require.True(t, openAIStreamErrorEventShouldFailoverWithType(overloadedOmittedType, "error", "Please try again later"))
+
+		require.Equal(t, "server_error", extractCleanedChatStreamErrorCode(slowDownOmittedType, "error", true, "Please try again later", "upstream_error"))
+		require.Equal(t, "rate_limit_exceeded", extractCleanedChatStreamErrorCode(rateLimitOmittedType, "error", true, "Quota exhausted", "upstream_error"))
+
+		cleanedWS := sanitizeOpenAIErrorOrFailedEventForWSClient(slowDownOmittedType, "error")
+		require.Equal(t, "server_error", gjson.GetBytes(cleanedWS, "code").String())
+		require.False(t, gjson.GetBytes(cleanedWS, "headers").Exists())
+		require.False(t, gjson.GetBytes(cleanedWS, "misalignment").Exists())
+
+		sseSlow := buildOpenAIResponseFailedSSEWithType("resp_slow", "gpt-5.1", 1700000001, slowDownOmittedType, "error", "")
+		slowData := strings.TrimSpace(strings.TrimPrefix(strings.TrimSuffix(sseSlow, "\n\n"), "event: response.failed\ndata: "))
+		require.Equal(t, "server_error", gjson.Get(slowData, "response.error.code").String())
+		require.NotContains(t, sseSlow, "357")
+
+		sseRL := buildOpenAIResponseFailedSSEWithType("resp_rl", "gpt-5.1", 1700000001, rateLimitOmittedType, "error", "")
+		rlData := strings.TrimSpace(strings.TrimPrefix(strings.TrimSuffix(sseRL, "\n\n"), "event: response.failed\ndata: "))
+		require.Equal(t, "rate_limit_exceeded", gjson.Get(rlData, "response.error.code").String())
+	})
+
+	for _, passthrough := range []bool{false, true} {
+		mode := "native"
+		if passthrough {
+			mode = "passthrough"
+		}
+		t.Run(mode+"_pre_output_failover_and_post_output_rewrite", func(t *testing.T) {
+			// 1. Pre-output event: error omitting "type" must trigger failover with 503.
+			preOutputSSE := strings.Join([]string{
+				`event: response.created`,
+				`data: {"type":"response.created","response":{"id":"resp_pre","status":"in_progress"}}`,
+				``,
+				`event: error`,
+				`data: ` + string(slowDownOmittedType),
+				``,
+				``,
+			}, "\n")
+			upstream := &overloadFixHTTPUpstream{
+				fn: func(_ *http.Request, _ int64) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+						Body:       io.NopCloser(strings.NewReader(preOutputSSE)),
+					}, nil
+				},
+			}
+			svc := newOverloadFixTestService(upstream, 0)
+			rec := httptest.NewRecorder()
+			reqBody := []byte(`{"model":"gpt-5.1","stream":true,"input":"hi"}`)
+			c := newOverloadFixResponsesContext(t, rec, reqBody)
+			acc := &Account{ID: 95, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, Credentials: map[string]any{"access_token": "tok"}}
+			if passthrough {
+				acc.Extra = map[string]any{"openai_passthrough": true}
+			}
+			_, err := svc.Forward(context.Background(), c, acc, reqBody)
+			var failoverErr *UpstreamFailoverError
+			require.ErrorAs(t, err, &failoverErr)
+			require.Equal(t, http.StatusServiceUnavailable, failoverErr.StatusCode)
+			require.True(t, failoverErr.RetryableOnSameAccount)
+
+			// 2. Post-output Codex bare error + EOF rate_limit_exceeded synthesis preserves code; slow_down rewrites to server_error.
+			for _, tc := range []struct {
+				name     string
+				rawError []byte
+				wantCode string
+			}{
+				{name: "slow_down_rewritten", rawError: slowDownOmittedType, wantCode: "server_error"},
+				{name: "rate_limit_preserved", rawError: rateLimitOmittedType, wantCode: "rate_limit_exceeded"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					postOutputSSE := strings.Join([]string{
+						`event: response.created`,
+						`data: {"type":"response.created","response":{"id":"resp_post","status":"in_progress"}}`,
+						``,
+						`event: response.output_text.delta`,
+						`data: {"type":"response.output_text.delta","delta":"partial"}`,
+						``,
+						`event: error`,
+						`data: ` + string(tc.rawError),
+						``,
+						``,
+					}, "\n")
+					upstream2 := &overloadFixHTTPUpstream{
+						fn: func(_ *http.Request, _ int64) (*http.Response, error) {
+							return &http.Response{
+								StatusCode: http.StatusOK,
+								Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+								Body:       io.NopCloser(strings.NewReader(postOutputSSE)),
+							}, nil
+						},
+					}
+					svc2 := newOverloadFixTestService(upstream2, 0)
+					rec2 := httptest.NewRecorder()
+					c2 := newOverloadFixResponsesContext(t, rec2, reqBody)
+					_, err2 := svc2.Forward(context.Background(), c2, acc, reqBody)
+					require.Error(t, err2)
+					wire := rec2.Body.String()
+					require.Contains(t, wire, "event: response.failed\ndata: ")
+					require.NotContains(t, wire, "slow_down")
+					require.NotContains(t, wire, "357")
+					require.NotContains(t, wire, "misalignment")
+					var failedData string
+					for _, ln := range strings.Split(strings.TrimSpace(wire), "\n") {
+						if strings.HasPrefix(ln, "data: ") && strings.Contains(ln, "response.failed") {
+							failedData = strings.TrimPrefix(ln, "data: ")
+						}
+					}
+					require.NotEmpty(t, failedData)
+					require.Equal(t, tc.wantCode, gjson.Get(failedData, "response.error.code").String())
+				})
+			}
+		})
+	}
+}
+
+func TestOpenAIPreOutputPriorFramesPlusOversizedAndCumulativeOverflow(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	for _, passthrough := range []bool{false, true} {
+		mode := "native"
+		if passthrough {
+			mode = "passthrough"
+		}
+		t.Run(mode+"/prior_complete_frame_plus_9mib_single_event_rejects_with_zero_leaked_bytes", func(t *testing.T) {
+			chunk := strings.Repeat("a", 512*1024)
+			var stream strings.Builder
+			stream.WriteString("event: response.metadata\n")
+			stream.WriteString("data: {\"type\":\"response.metadata\",\"ok\":true}\n\n")
+			stream.WriteString("event: response.metadata\n")
+			for i := 0; i < 18; i++ {
+				stream.WriteString(fmt.Sprintf("data: {\"type\":\"response.metadata\",\"chunk\":%d,\"pad\":\"%s\"}\n", i, chunk))
+			}
+			stream.WriteString("\n")
+			payload := stream.String()
+
+			upstream := &overloadFixHTTPUpstream{
+				fn: func(_ *http.Request, _ int64) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+						Body:       io.NopCloser(strings.NewReader(payload)),
+					}, nil
+				},
+			}
+			svc := newOverloadFixTestService(upstream, 0)
+			// Default MaxLineSize (10 MiB) + SSEEventMaxBytes=0 exceeds 8 MiB stage budget;
+			// single-event cap MUST still reject without flushing prior frame or event fragment.
+			svc.cfg.Gateway.MaxLineSize = 10 * 1024 * 1024
+			svc.cfg.Gateway.SSEEventMaxBytes = 0
+
+			rec := httptest.NewRecorder()
+			reqBody := []byte(`{"model":"gpt-5.1","stream":true,"input":"hello"}`)
+			c := newOverloadFixResponsesContext(t, rec, reqBody)
+			acc := &Account{ID: 74, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, Credentials: map[string]any{"access_token": "tok"}}
+			if passthrough {
+				acc.Extra = map[string]any{"openai_passthrough": true}
+			}
+
+			_, err := svc.Forward(context.Background(), c, acc, reqBody)
+			var failoverErr *UpstreamFailoverError
+			require.ErrorAs(t, err, &failoverErr)
+			require.True(t, failoverErr.SafeToFailoverAfterWrite)
+			require.Empty(t, rec.Body.String(), "zero bytes may be flushed to wire when second event exceeds 8 MiB single-event limit")
+		})
+
+		t.Run(mode+"/prior_7_5mib_plus_valid_1mib_overflows_stage_safely_in_order", func(t *testing.T) {
+			pad75 := strings.Repeat("m", 7*1024*1024+512*1024)
+			pad10 := strings.Repeat("n", 1024*1024)
+			var stream strings.Builder
+			stream.WriteString("event: response.metadata\n")
+			stream.WriteString(fmt.Sprintf("data: {\"type\":\"response.metadata\",\"tag\":\"first\",\"pad\":\"%s\"}\n\n", pad75))
+			stream.WriteString("event: response.metadata\n")
+			stream.WriteString(fmt.Sprintf("data: {\"type\":\"response.metadata\",\"tag\":\"second\",\"pad\":\"%s\"}\n\n", pad10))
+			stream.WriteString("event: response.output_text.delta\n")
+			stream.WriteString("data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok-after-stage\"}\n\n")
+			stream.WriteString("event: response.completed\n")
+			stream.WriteString("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_order\",\"status\":\"completed\",\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n")
+			rawStream := stream.String()
+
+			upstream := &overloadFixHTTPUpstream{
+				fn: func(_ *http.Request, _ int64) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+						Body:       io.NopCloser(strings.NewReader(rawStream)),
+					}, nil
+				},
+			}
+			svc := newOverloadFixTestService(upstream, 0)
+			svc.cfg.Gateway.MaxLineSize = 10 * 1024 * 1024
+			svc.cfg.Gateway.SSEEventMaxBytes = 0
+
+			rec := httptest.NewRecorder()
+			reqBody := []byte(`{"model":"gpt-5.1","stream":true,"input":"hello"}`)
+			c := newOverloadFixResponsesContext(t, rec, reqBody)
+			acc := &Account{ID: 75, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, Credentials: map[string]any{"access_token": "tok"}}
+			if passthrough {
+				acc.Extra = map[string]any{"openai_passthrough": true}
+			}
+
+			res, err := svc.Forward(context.Background(), c, acc, reqBody)
+			require.NoError(t, err)
+			require.NotNil(t, res)
+			require.Equal(t, 5, res.Usage.InputTokens)
+
+			wire := rec.Body.String()
+			p1 := strings.Index(wire, `"tag":"first"`)
+			p2 := strings.Index(wire, `"tag":"second"`)
+			p3 := strings.Index(wire, `"delta":"ok-after-stage"`)
+			p4 := strings.Index(wire, `"type":"response.completed"`)
+			require.GreaterOrEqual(t, p1, 0)
+			require.Greater(t, p2, p1)
+			require.Greater(t, p3, p2)
+			require.Greater(t, p4, p3)
+			require.Equal(t, 1, strings.Count(wire, `"tag":"first"`))
+			require.Equal(t, 1, strings.Count(wire, `"tag":"second"`))
+		})
+	}
+
+	t.Run("compact_stage_buffer_in_place_shift_avoids_copy_doubling", func(t *testing.T) {
+		buf := openAICompactStageBuffer{maxBytes: openAIFirstOutputStageMaxBytes}
+		buf.appendLine("event: response.metadata")
+		buf.appendLine(`data: {"type":"response.metadata","tag":"completed"}`)
+		buf.appendLine("")
+		buf.markEventComplete()
+		buf.appendLine("event: response.metadata")
+		buf.appendLine(`data: {"type":"response.metadata","tag":"tail"}`)
+		capBefore := buf.cap()
+		wantTail := string(buf.currentEventBytes())
+		buf.shiftCurrentEventToFront()
+		require.Equal(t, wantTail, string(buf.currentEventBytes()))
+		require.Empty(t, buf.completedBytes())
+		require.Equal(t, capBefore, buf.cap())
+		buf.release()
+	})
+}
+
+func TestOpenAIKeepaliveStopCommitAtomicityRace(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	for _, isChat := range []bool{false, true} {
+		name := "responses"
+		if isChat {
+			name = "chat"
+		}
+		t.Run(name, func(t *testing.T) {
+			sawKeepaliveCommitted := 0
+			sawJSONFallback := 0
+			for iter := 0; iter < 80; iter++ {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				path := "/v1/responses"
+				if isChat {
+					path = "/v1/chat/completions"
+				}
+				c.Request = httptest.NewRequest(http.MethodPost, path, nil)
+
+				stop := startOpenAISSEKeepalive(c, time.Millisecond)
+				var wg sync.WaitGroup
+				wg.Add(1)
+				go func(i int) {
+					defer wg.Done()
+					switch i % 4 {
+					case 0:
+						// Race before/at first beat.
+						time.Sleep(100 * time.Microsecond)
+					case 1, 2:
+						// Tightly collide with 1ms first beat timer.
+						time.Sleep(time.Duration(850+(i%5)*75) * time.Microsecond)
+					case 3:
+						// After first beat commits SSE 200.
+						time.Sleep(3 * time.Millisecond)
+					}
+					writeOpenAIErrorResponseAware(c, http.StatusBadRequest, "invalid_request_error", "bad_input", "", "bad input")
+				}(iter)
+				wg.Wait()
+				stop()
+
+				body := rec.Body.String()
+				if strings.HasPrefix(body, ":") {
+					sawKeepaliveCommitted++
+					require.Equal(t, http.StatusOK, rec.Code)
+					require.Contains(t, strings.ToLower(rec.Header().Get("Content-Type")), "text/event-stream")
+					if isChat {
+						require.Equal(t, 1, strings.Count(body, "data: [DONE]"), "body=%q", body)
+						require.NotContains(t, body, "\n{", "raw JSON appended to committed SSE: %q", body)
+					} else {
+						require.Equal(t, 1, strings.Count(body, "event: response.failed"), "body=%q", body)
+						require.NotContains(t, body, "\n{", "raw JSON appended to committed SSE: %q", body)
+					}
+					sc := bufio.NewScanner(strings.NewReader(body))
+					for sc.Scan() {
+						ln := sc.Text()
+						if ln == "" || strings.HasPrefix(ln, ":") || strings.HasPrefix(ln, "event:") || strings.HasPrefix(ln, "data:") {
+							continue
+						}
+						t.Fatalf("invalid non-SSE line in keepalive-committed response: %q (full=%q)", ln, body)
+					}
+				} else {
+					sawJSONFallback++
+					require.Equal(t, http.StatusBadRequest, rec.Code)
+					var decoded map[string]any
+					require.NoError(t, json.Unmarshal([]byte(body), &decoded), "expected clean JSON when keepalive did not commit: %q", body)
+					require.NotContains(t, body, "response.failed")
+					require.NotContains(t, body, "data: [DONE]")
+				}
+			}
+			require.Greater(t, sawKeepaliveCommitted, 0, "expected keepalive-committed branch to execute under race test")
+			require.Greater(t, sawJSONFallback, 0, "expected pre-commit JSON branch to execute under race test")
+		})
+	}
+}
+
+func TestWriteResponsesError_PostKeepaliveUsesProtocolSSE(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	for _, endpoint := range []string{"responses", "chat_completions"} {
+		t.Run(endpoint, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			path := "/v1/responses"
+			if endpoint == "chat_completions" {
+				path = "/v1/chat/completions"
+			}
+			c.Request = httptest.NewRequest(http.MethodPost, path, nil)
+
+			c.Writer.Header().Set("Content-Type", "text/event-stream")
+			c.Writer.WriteHeader(http.StatusOK)
+			n, _ := c.Writer.Write([]byte(": keepalive\n\n"))
+			recordOpenAIStreamKeepaliveBytes(c, n)
+			MarkOpenAISSECommitted(c)
+
+			writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", "bridge rejected request")
+			writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", "duplicate must be suppressed")
+
+			body := rec.Body.String()
+			require.NotContains(t, body, `"error":{"code":"invalid_request_error","message":"bridge rejected request"}\n`)
+			require.NotContains(t, body, "duplicate must be suppressed")
+			if endpoint == "chat_completions" {
+				require.Equal(t, 1, strings.Count(body, "data: [DONE]"))
+				require.Contains(t, body, "bridge rejected request")
+			} else {
+				require.Equal(t, 1, strings.Count(body, "event: response.failed"))
+				require.Contains(t, body, "bridge rejected request")
+			}
+		})
+	}
 }
