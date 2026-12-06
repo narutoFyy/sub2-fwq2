@@ -1955,12 +1955,14 @@ func extractOpenAISSEErrorMessage(payload []byte) string {
 	return sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(payload)))
 }
 
-// buildOpenAIResponseFailedSSE synthesizes the response.failed terminal for a
-// stream that ended on a bare error. created_at and sequence_number are always
+// buildOpenAIResponseFailedPayload builds the response.failed JSON payload for
+// a stream that ended on a bare error. created_at and sequence_number are always
 // written: strict clients (grok-build, Codex) reject the frame without them.
-func buildOpenAIResponseFailedSSE(responseID, model string, createdAt int64, source []byte, fallbackMessage string) string {
+// Capacity-shedding codes are normalized to the retryable client code and
+// upstream error.headers / misalignment fields are never copied to the output.
+func buildOpenAIResponseFailedPayload(responseID, model string, createdAt int64, source []byte, fallbackMessage string, synthesizeEmptyID bool) []byte {
 	responseID = strings.TrimSpace(responseID)
-	if responseID == "" {
+	if responseID == "" && synthesizeEmptyID {
 		responseID = "resp_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	}
 	errorType := strings.TrimSpace(gjson.GetBytes(source, "error.type").String())
@@ -1971,15 +1973,21 @@ func buildOpenAIResponseFailedSSE(responseID, model string, createdAt int64, sou
 	if code == "" {
 		code = strings.TrimSpace(gjson.GetBytes(source, "response.error.code").String())
 	}
-	if code == "" {
-		code = "upstream_error"
-	}
 	message := extractOpenAISSEErrorMessage(source)
 	if message == "" {
 		message = strings.TrimSpace(fallbackMessage)
 	}
 	if message == "" {
 		message = "Upstream response failed"
+	}
+	if isOpenAIUpstreamCapacityShedEvent(source) || isOpenAICapacityShedMessage(message) {
+		lowerCode := strings.ToLower(code)
+		if lowerCode == "" || lowerCode == "server_is_overloaded" || lowerCode == "slow_down" {
+			code = openAICapacityShedRetryableClientCode
+		}
+	}
+	if code == "" {
+		code = "upstream_error"
 	}
 	errorBody := gin.H{"code": code, "message": message}
 	if errorType != "" {
@@ -2011,10 +2019,55 @@ func buildOpenAIResponseFailedSSE(responseID, model string, createdAt int64, sou
 			`,"response":{"object":"response","created_at":` + strconv.FormatInt(createdAt, 10) +
 			`,"status":"failed","output":[],"error":{"code":"upstream_error","message":"Upstream response failed"}}}`)
 	}
+	return payload
+}
+
+// buildOpenAIResponseFailedSSE synthesizes the response.failed terminal for a
+// stream that ended on a bare error. created_at and sequence_number are always
+// written: strict clients (grok-build, Codex) reject the frame without them.
+func buildOpenAIResponseFailedSSE(responseID, model string, createdAt int64, source []byte, fallbackMessage string) string {
+	payload := buildOpenAIResponseFailedPayload(responseID, model, createdAt, source, fallbackMessage, true)
 	return "event: response.failed\ndata: " + string(payload) + "\n\n"
 }
 
-var openAISafetyReviewDetailPaths = []string{"response.error.misalignment", "error.misalignment"}
+var (
+	openAISafetyReviewDetailPaths = []string{"response.error.misalignment", "error.misalignment"}
+	openAIErrorHeadersPaths       = []string{"response.error.headers", "error.headers"}
+)
+
+func deleteJSONPathsIfPresentForClientEvent(payload []byte, eventType string, marker []byte, paths []string) ([]byte, bool) {
+	if eventType != "response.failed" && eventType != "error" {
+		return payload, true
+	}
+	if !bytes.Contains(payload, marker) {
+		return payload, true
+	}
+	updated := payload
+	for _, path := range paths {
+		if !gjson.GetBytes(updated, path).Exists() {
+			continue
+		}
+		next, err := sjson.DeleteBytes(updated, path)
+		if err != nil {
+			return payload, false
+		}
+		updated = next
+	}
+	return updated, true
+}
+
+func stripFailedResponseErrorFieldForClient(payload, marker []byte, path string) []byte {
+	if !bytes.Contains(payload, marker) ||
+		gjson.GetBytes(payload, "status").String() != "failed" ||
+		!gjson.GetBytes(payload, path).Exists() {
+		return payload
+	}
+	next, err := sjson.DeleteBytes(payload, path)
+	if err != nil {
+		return payload
+	}
+	return next
+}
 
 // stripOpenAISafetyReviewDetailsForClient removes the upstream safety-review body
 // from a client-visible response.failed / error event. A shared OAuth account can
@@ -2032,39 +2085,48 @@ func stripOpenAISafetyReviewDetailsForClient(payload []byte) ([]byte, bool) {
 // event type, so SSE frames whose data omits "type" (the event: line names it)
 // are still covered.
 func stripOpenAISafetyReviewDetailsForClientEvent(payload []byte, eventType string) ([]byte, bool) {
-	if eventType != "response.failed" && eventType != "error" {
-		return payload, true
-	}
-	if !bytes.Contains(payload, []byte("misalignment")) {
-		return payload, true
-	}
-	updated := payload
-	for _, path := range openAISafetyReviewDetailPaths {
-		if !gjson.GetBytes(updated, path).Exists() {
-			continue
-		}
-		next, err := sjson.DeleteBytes(updated, path)
-		if err != nil {
-			return payload, false
-		}
-		updated = next
-	}
-	return updated, true
+	return deleteJSONPathsIfPresentForClientEvent(payload, eventType, []byte("misalignment"), openAISafetyReviewDetailPaths)
+}
+
+// stripOpenAIErrorHeadersForClientEvent removes upstream error.headers /
+// response.error.headers (such as retry-after: 357) so clients do not sleep
+// for upstream-account cooldown windows after capacity-shedding or mid-stream errors.
+func stripOpenAIErrorHeadersForClientEvent(payload []byte, eventType string) ([]byte, bool) {
+	return deleteJSONPathsIfPresentForClientEvent(payload, eventType, []byte("headers"), openAIErrorHeadersPaths)
 }
 
 // stripOpenAISafetyReviewDetailsFromFailedResponseForClient is the non-streaming
 // counterpart: payload is a bare Responses object, stripped only when failed.
 func stripOpenAISafetyReviewDetailsFromFailedResponseForClient(payload []byte) []byte {
-	if !bytes.Contains(payload, []byte("misalignment")) ||
-		gjson.GetBytes(payload, "status").String() != "failed" ||
-		!gjson.GetBytes(payload, "error.misalignment").Exists() {
+	return stripFailedResponseErrorFieldForClient(payload, []byte("misalignment"), "error.misalignment")
+}
+
+// stripOpenAIErrorHeadersFromFailedResponseForClient is the non-streaming
+// counterpart for error.headers on a failed Responses object.
+func stripOpenAIErrorHeadersFromFailedResponseForClient(payload []byte) []byte {
+	return stripFailedResponseErrorFieldForClient(payload, []byte("headers"), "error.headers")
+}
+
+// sanitizeOpenAIErrorOrFailedEventForWSClient normalizes capacity-shed error
+// codes and strips upstream error.headers and safety-review details before
+// forwarding an error or response.failed event to a WebSocket client, while
+// preserving response.output and response.usage fields.
+func sanitizeOpenAIErrorOrFailedEventForWSClient(payload []byte, eventType string) []byte {
+	eventType = strings.TrimSpace(eventType)
+	if (eventType != "response.failed" && eventType != "error") || len(payload) == 0 || !gjson.ValidBytes(payload) {
 		return payload
 	}
-	next, err := sjson.DeleteBytes(payload, "error.misalignment")
-	if err != nil {
-		return payload
+	updated := payload
+	if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(updated); changed {
+		updated = rewritten
 	}
-	return next
+	if stripped, ok := stripOpenAIErrorHeadersForClientEvent(updated, eventType); ok {
+		updated = stripped
+	}
+	if stripped, ok := stripOpenAISafetyReviewDetailsForClientEvent(updated, eventType); ok {
+		updated = stripped
+	}
+	return updated
 }
 
 func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string, clientOutputStarted bool) ([]byte, bool) {
@@ -2080,7 +2142,12 @@ func sanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string
 	if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(updated); changed {
 		updated = rewritten
 	}
-	next, ok := stripOpenAISafetyReviewDetailsForClientEvent(updated, eventType)
+	next, ok := stripOpenAIErrorHeadersForClientEvent(updated, eventType)
+	if !ok {
+		return payload, false
+	}
+	updated = next
+	next, ok = stripOpenAISafetyReviewDetailsForClientEvent(updated, eventType)
 	if !ok {
 		return payload, false
 	}

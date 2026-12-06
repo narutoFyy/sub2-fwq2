@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -410,46 +409,7 @@ func buildOpenAIWSHTTPBridgeErrorEvent(statusCode int, message string) []byte {
 // ended on a bare error. created_at and sequence_number are always written:
 // strict clients (grok-build, Codex) reject the frame without them.
 func buildOpenAIWSHTTPBridgeFailedEvent(responseID, model string, createdAt int64, source []byte, fallbackMessage string) []byte {
-	errorType := strings.TrimSpace(gjson.GetBytes(source, "error.type").String())
-	if errorType == "" {
-		errorType = strings.TrimSpace(gjson.GetBytes(source, "response.error.type").String())
-	}
-	code := strings.TrimSpace(gjson.GetBytes(source, "error.code").String())
-	if code == "" {
-		code = strings.TrimSpace(gjson.GetBytes(source, "response.error.code").String())
-	}
-	if code == "" {
-		code = "upstream_error"
-	}
-	message := extractOpenAISSEErrorMessage(source)
-	if message == "" {
-		message = strings.TrimSpace(fallbackMessage)
-	}
-	if message == "" {
-		message = "Upstream response failed"
-	}
-	errorBody := map[string]any{"code": code, "message": message}
-	if errorType != "" {
-		errorBody["type"] = errorType
-	}
-	if createdAt <= 0 {
-		createdAt = time.Now().Unix()
-	}
-	sequenceNumber := openAIResponsesFailedSequenceNumber(source)
-	response := map[string]any{
-		"id": responseID, "object": "response", "created_at": createdAt, "status": "failed",
-		"output": []any{}, "error": errorBody,
-	}
-	if model = strings.TrimSpace(model); model != "" {
-		response["model"] = model
-	}
-	body, err := json.Marshal(map[string]any{"type": "response.failed", "sequence_number": sequenceNumber, "response": response})
-	if err != nil {
-		return []byte(`{"type":"response.failed","sequence_number":` + strconv.FormatInt(sequenceNumber, 10) +
-			`,"response":{"object":"response","created_at":` + strconv.FormatInt(createdAt, 10) +
-			`,"status":"failed","output":[],"error":{"code":"upstream_error","message":"Upstream response failed"}}}`)
-	}
-	return body
+	return buildOpenAIResponseFailedPayload(responseID, model, createdAt, source, fallbackMessage, false)
 }
 
 func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
@@ -784,9 +744,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			return nil
 		}
 		clientMessage := buildOpenAIWSHTTPBridgeFailedEvent(responseID, originalModel, createdAtStamper.Value(), bareErrorPayload, bareErrorMessage)
-		if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(clientMessage); changed {
-			clientMessage = rewritten
-		}
+		clientMessage = sanitizeOpenAIErrorOrFailedEventForWSClient(clientMessage, "response.failed")
 		messages := append(pendingClientMessages, clientMessage)
 		pendingClientMessages = nil
 		pendingClientMessageBytes = 0
@@ -947,12 +905,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		// 仍使用未改写的 upstreamMessage。
 		clientMessage := upstreamMessage
 		if eventType == "error" || eventType == "response.failed" {
-			if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(clientMessage); changed {
-				clientMessage = rewritten
-			}
-			if stripped, ok := stripOpenAISafetyReviewDetailsForClient(clientMessage); ok {
-				clientMessage = stripped
-			}
+			clientMessage = sanitizeOpenAIErrorOrFailedEventForWSClient(clientMessage, eventType)
 		}
 		if !clientDisconnected && !suppressClientMessage {
 			isKeepalive := eventType == "keepalive"

@@ -729,7 +729,7 @@ readLoop:
 			setOpsUpstreamError(c, statusCode, errMsg, "")
 			if reqStream && !clientDisconnected {
 				flushBufferedStreamEvents("error_event")
-				emitStreamMessage(message, true)
+				emitStreamMessage(sanitizeOpenAIErrorOrFailedEventForWSClient(message, "error"), true)
 			}
 			if !reqStream {
 				c.JSON(statusCode, gin.H{
@@ -764,7 +764,11 @@ readLoop:
 				}
 			} else {
 				flushBufferedStreamEvents(eventType)
-				emitStreamMessage(message, isTerminalEvent)
+				clientMessage := message
+				if eventType == "response.failed" || eventType == "error" {
+					clientMessage = sanitizeOpenAIErrorOrFailedEventForWSClient(clientMessage, eventType)
+				}
+				emitStreamMessage(clientMessage, isTerminalEvent)
 			}
 		} else {
 			if responseField.Exists() && responseField.Type == gjson.JSON {
@@ -817,7 +821,9 @@ readLoop:
 			responseID = strings.TrimSpace(gjson.GetBytes(finalResponse, "id").String())
 		}
 
-		c.Data(http.StatusOK, "application/json", stripOpenAISafetyReviewDetailsFromFailedResponseForClient(finalResponse))
+		sanitizedFinal := stripOpenAISafetyReviewDetailsFromFailedResponseForClient(finalResponse)
+		sanitizedFinal = stripOpenAIErrorHeadersFromFailedResponseForClient(sanitizedFinal)
+		c.Data(http.StatusOK, "application/json", sanitizedFinal)
 	} else {
 		flushStreamWriter(true)
 	}

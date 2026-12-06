@@ -3769,7 +3769,7 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		if status <= 0 {
 			status = http.StatusServiceUnavailable
 		}
-		h.handleStreamingAwareError(c, status, "server_error", failoverErr.ClientMessage, streamStarted)
+		h.handleStreamingAwareErrorWithCode(c, status, "server_error", "server_error", failoverErr.ClientMessage, streamStarted, false)
 		return
 	}
 	statusCode := failoverErr.StatusCode
@@ -3954,6 +3954,9 @@ func (h *OpenAIGatewayHandler) handleStreamingAwareErrorWithCode(
 				payload = []byte(`{"error":{"type":"upstream_error","message":"Upstream request failed"}}`)
 			}
 			errorEvent := "event: error\ndata: " + string(payload) + "\n\n"
+			if inboundIsChatCompletions(c) {
+				errorEvent += "data: [DONE]\n\n"
+			}
 			if _, err := fmt.Fprint(c.Writer, errorEvent); err != nil {
 				_ = c.Error(err)
 			}

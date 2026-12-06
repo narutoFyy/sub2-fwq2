@@ -1163,7 +1163,8 @@ func TestForwardAsChatCompletions_StreamBareErrorAfterOutputDoesNotFailOver(t *t
 	require.False(t, errors.As(err, &failoverErr))
 	require.Contains(t, rec.Body.String(), "partial")
 	require.Contains(t, rec.Body.String(), "temporary upstream failure")
-	require.NotContains(t, rec.Body.String(), "[DONE]")
+	require.Contains(t, rec.Body.String(), `"code":"server_error"`)
+	require.Contains(t, rec.Body.String(), "data: [DONE]\n\n")
 }
 
 func TestForwardAsChatCompletions_StreamCyberPolicyNoFailover(t *testing.T) {

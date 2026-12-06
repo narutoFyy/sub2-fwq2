@@ -1284,24 +1284,32 @@ func openAIStreamAddedEventStartsClientOutput(payload []byte, eventType string) 
 		return true
 	}
 
-	switch strings.TrimSpace(eventType) {
-	case "response.output_item.added":
+	trimmedEventType := strings.TrimSpace(eventType)
+	switch trimmedEventType {
+	case "response.output_item.added", "response.output_item.done":
 		item := gjson.GetBytes(payload, "item")
 		if !item.Exists() || !item.IsObject() {
 			return true
 		}
 		switch strings.TrimSpace(item.Get("type").String()) {
 		case "reasoning":
-			if item.Get("encrypted_content").String() != "" {
-				return true
-			}
+			// An encrypted_content-only reasoning item without visible summary/text
+			// carries no client-observable tokens yet; keep staging until real
+			// output arrives so pre-output overload can still fail over.
 			summary := item.Get("summary")
-			if !summary.IsArray() {
-				return false
+			if summary.IsArray() {
+				for _, part := range summary.Array() {
+					if strings.TrimSpace(part.Get("type").String()) != "summary_text" || part.Get("text").String() != "" {
+						return true
+					}
+				}
 			}
-			for _, part := range summary.Array() {
-				if strings.TrimSpace(part.Get("type").String()) != "summary_text" || part.Get("text").String() != "" {
-					return true
+			content := item.Get("content")
+			if content.IsArray() {
+				for _, part := range content.Array() {
+					if part.Get("text").String() != "" {
+						return true
+					}
 				}
 			}
 			return false
@@ -1326,10 +1334,16 @@ func openAIStreamAddedEventStartsClientOutput(payload []byte, eventType string) 
 			}
 			return false
 		case "function_call":
+			if trimmedEventType == "response.output_item.done" {
+				return true
+			}
 			return item.Get("arguments").String() != ""
 		case "custom_tool_call":
+			if trimmedEventType == "response.output_item.done" {
+				return true
+			}
 			return item.Get("input").String() != ""
-		case "compaction":
+		case "compaction", "compaction_summary":
 			return item.Get("encrypted_content").String() != ""
 		default:
 			return true
@@ -1375,7 +1389,8 @@ func openAIStreamDataStartsClientOutput(data, eventType string) bool {
 		// （content_policy / invalid_request 等）维持原样转发，保留上游错误细节。
 		payload := []byte(trimmed)
 		return !openAIStreamFailedEventShouldFailover(payload, extractOpenAISSEErrorMessage(payload))
-	case "response.output_item.added", "response.content_part.added", "response.reasoning_summary_part.added",
+	case "response.output_item.added", "response.output_item.done",
+		"response.content_part.added", "response.reasoning_summary_part.added",
 		"response.content_part.done", "response.reasoning_summary_part.done":
 		return openAIStreamAddedEventStartsClientOutput([]byte(trimmed), eventType)
 	case "response.output_text.delta", "response.reasoning_summary_text.delta", "response.reasoning_text.delta",
@@ -1823,6 +1838,9 @@ func openAIStreamFailedEventShouldFailover(payload []byte, message string) bool 
 	if semanticStatus == http.StatusTooManyRequests {
 		return true
 	}
+	if isOpenAIUpstreamCapacityShedEvent(payload) {
+		return true
+	}
 	if isOpenAITransientProcessingError(http.StatusBadRequest, message, payload) {
 		return true
 	}
@@ -1869,6 +1887,9 @@ func openAIStreamErrorEventShouldFailover(payload []byte, message string) bool {
 	case http.StatusForbidden:
 		return openAIStream403AccountFailure(payload, message)
 	case http.StatusUnauthorized, http.StatusTooManyRequests, 529:
+		return true
+	}
+	if isOpenAIUpstreamCapacityShedEvent(payload) {
 		return true
 	}
 	if isOpenAITransientProcessingError(http.StatusBadRequest, message, payload) {
@@ -2179,6 +2200,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	upstreamRequestID := strings.TrimSpace(resp.Header.Get("x-request-id"))
 	// pendingLines 在首个可见输出前保留前导事件，确保无输出失败仍可安全 failover。
 	pendingLines := make([]string, 0, 8)
+	pendingLineBytes := int64(0)
 
 	// ── 首个可见输出之前的下游 keepalive ──────────────────────────────────
 	//
@@ -2237,6 +2259,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			}
 		}
 		pendingLines = pendingLines[:0]
+		pendingLineBytes = 0
 		return true
 	}
 	ensureResponseFailedTerminal := func() {
@@ -2474,7 +2497,19 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 
 		if !clientDisconnected && !failureDelivered && !suppressCurrentEvent {
 			if !clientOutputStarted && !lineStartsClientOutput {
+				lineBytes := int64(len(line) + 1)
+				if pendingLineBytes+lineBytes > openAIFirstOutputStageMaxBytes {
+					stopKeepalive()
+					failoverErr := s.newOpenAIStreamFailoverErrorWithModel(
+						c, account, true, upstreamRequestID, nil,
+						"OpenAI passthrough first-output staging limit exceeded",
+						mappedModel, resp.Header,
+					)
+					failoverErr.SafeToFailoverAfterWrite = true
+					return resultWithUsage(), failoverErr
+				}
 				pendingLines = append(pendingLines, line)
+				pendingLineBytes += lineBytes
 				continue
 			}
 			// 真实输出开始，心跳的使命结束。停拍是幂等的，且会与心跳 goroutine

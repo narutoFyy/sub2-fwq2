@@ -159,7 +159,12 @@ func TestOpenAIStreamErrorFrameDoesNotStartClientOutput(t *testing.T) {
 		{`{"type":"keepalive"}`, "keepalive", false},
 		{`{"type":"unknown_event"}`, "unknown_event", true},
 		{`{"type":"response.output_item.added","item":{"type":"reasoning","summary":[]}}`, "response.output_item.added", false},
-		{`{"type":"response.output_item.added","item":{"type":"reasoning","encrypted_content":"ciphertext"}}`, "response.output_item.added", true},
+		{`{"type":"response.output_item.added","item":{"type":"reasoning","encrypted_content":"ciphertext"}}`, "response.output_item.added", false},
+		{`{"type":"response.output_item.added","item":{"type":"reasoning","encrypted_content":"ciphertext","summary":[]}}`, "response.output_item.added", false},
+		{`{"type":"response.output_item.added","item":{"type":"reasoning","encrypted_content":"ciphertext","summary":[{"type":"summary_text","text":"thinking"}]}}`, "response.output_item.added", true},
+		{`{"type":"response.output_item.done","item":{"type":"reasoning","encrypted_content":"ciphertext","summary":[]}}`, "response.output_item.done", false},
+		{`{"type":"response.output_item.done","item":{"type":"reasoning","summary":[{"type":"summary_text","text":"thinking"}]}}`, "response.output_item.done", true},
+		{`{"type":"response.output_item.added","item":{"type":"web_search_call","status":"in_progress"}}`, "response.output_item.added", true},
 		{`{"type":"response.reasoning_summary_part.added","part":{"type":"summary_text","text":""}}`, "response.reasoning_summary_part.added", false},
 		{`{"type":"response.reasoning_summary_part.added","part":{"type":"summary_text","text":"thinking"}}`, "response.reasoning_summary_part.added", true},
 		{`{"type":"response.content_part.added","part":{"type":"output_text","text":""}}`, "response.content_part.added", false},
@@ -306,7 +311,7 @@ func TestOpenAIStreamReplayBoundaryPreservesContentAndToolCompletion(t *testing.
 		`{"type":"response.function_call_arguments.done","arguments":""}`,
 		`{"type":"response.custom_tool_call_input.done","input":""}`,
 		`{"type":"response.output_item.done","item":{"type":"function_call","arguments":""}}`,
-		`{"type":"response.output_item.done","item":{"type":"reasoning","encrypted_content":"ciphertext"}}`,
+		`{"type":"response.output_item.done","item":{"type":"reasoning","encrypted_content":"ciphertext","summary":[{"type":"summary_text","text":"thought"}]}}`,
 		`{"type":"response.output_text.delta","delta":null}`,
 		`{"type":"response.output_text.delta"}`,
 		`{"type":"response.output_text.delta","delta":{}}`,
@@ -314,6 +319,13 @@ func TestOpenAIStreamReplayBoundaryPreservesContentAndToolCompletion(t *testing.
 	} {
 		eventType := gjson.Get(payload, "type").String()
 		require.True(t, openAIStreamDataStartsClientOutput(payload, eventType), payload)
+	}
+	for _, payload := range []string{
+		`{"type":"response.output_item.done","item":{"type":"reasoning","encrypted_content":"ciphertext"}}`,
+		`{"type":"response.output_item.done","item":{"type":"reasoning","encrypted_content":"ciphertext","summary":[]}}`,
+	} {
+		eventType := gjson.Get(payload, "type").String()
+		require.False(t, openAIStreamDataStartsClientOutput(payload, eventType), payload)
 	}
 }
 
