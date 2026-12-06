@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -331,6 +332,62 @@ func TestOpenAINonStreamingFailedSanitization(t *testing.T) {
 				}
 			})
 		}
+
+		t.Run("explicit_503_status_code_preserved_in_ops_monitoring", func(t *testing.T) {
+			raw503 := `{
+				"id":"resp_ns_failed_503",
+				"object":"response",
+				"created_at":1700000000,
+				"model":"gpt-5.1",
+				"status":"failed",
+				"output":[],
+				"error":{
+					"type":"server_error",
+					"code":"upstream_unavailable",
+					"status_code":503,
+					"message":"Service temporarily unavailable"
+				},
+				"usage":{"input_tokens":9,"output_tokens":1,"total_tokens":10}
+			}`
+			require.Equal(t, http.StatusServiceUnavailable, openAIStreamFailureStatus([]byte(raw503), "Service temporarily unavailable"))
+			require.Equal(t, http.StatusBadGateway, openAIStreamFailureStatus(
+				[]byte(`{"type":"response.failed","response":{"status":"failed","error":{"type":"server_error","code":"server_error","status":500,"message":"internal error"}}}`),
+				"internal error",
+			), "generic 500 must stay 502")
+
+			upstream := &overloadFixHTTPUpstream{
+				fn: func(_ *http.Request, _ int64) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(raw503)),
+					}, nil
+				},
+			}
+			svc := newOverloadFixTestService(upstream, 0)
+			rec := httptest.NewRecorder()
+			reqBody := []byte(`{"model":"gpt-5.1","stream":false,"input":"hi"}`)
+			c := newOverloadFixResponsesContext(t, rec, reqBody)
+			MarkOpenAICompactClientStream(c)
+			account := &Account{
+				ID:          83,
+				Platform:    PlatformOpenAI,
+				Type:        AccountTypeOAuth,
+				Status:      StatusActive,
+				Schedulable: true,
+				Credentials: map[string]any{"access_token": "tok"},
+				Extra:       map[string]any{"openai_passthrough": true},
+			}
+
+			_, err := svc.Forward(context.Background(), c, account, reqBody)
+			require.NoError(t, err)
+			require.Contains(t, rec.Body.String(), "event: response.failed\n")
+			opsRaw, exists := c.Get(OpsStreamErrorKey)
+			require.True(t, exists)
+			opsErr := opsRaw.(OpsStreamError)
+			require.Equal(t, http.StatusServiceUnavailable, opsErr.IntendedStatus)
+			require.Equal(t, "upstream_unavailable", opsErr.Code)
+		})
 	})
 
 	t.Run("ws_to_http_non_streaming_with_usage", func(t *testing.T) {
@@ -911,4 +968,159 @@ func TestWriteResponsesError_PostKeepaliveUsesProtocolSSE(t *testing.T) {
 			}
 		})
 	}
+}
+
+type strictExclusiveResponseWriter struct {
+	*httptest.ResponseRecorder
+	activeWriters atomic.Int32
+	overlapSeen   atomic.Bool
+	nonSyncBuf    bytes.Buffer
+}
+
+func (w *strictExclusiveResponseWriter) Header() http.Header {
+	return w.ResponseRecorder.Header()
+}
+
+func (w *strictExclusiveResponseWriter) WriteHeader(code int) {
+	if w.activeWriters.Add(1) != 1 {
+		w.overlapSeen.Store(true)
+	}
+	defer w.activeWriters.Add(-1)
+	w.ResponseRecorder.WriteHeader(code)
+}
+
+func (w *strictExclusiveResponseWriter) Write(p []byte) (int, error) {
+	if w.activeWriters.Add(1) != 1 {
+		w.overlapSeen.Store(true)
+	}
+	defer w.activeWriters.Add(-1)
+	_, _ = w.nonSyncBuf.Write(p)
+	return w.ResponseRecorder.Write(p)
+}
+
+func (w *strictExclusiveResponseWriter) Flush() {
+	if w.activeWriters.Add(1) != 1 {
+		w.overlapSeen.Store(true)
+	}
+	defer w.activeWriters.Add(-1)
+	w.ResponseRecorder.Flush()
+}
+
+func (w *strictExclusiveResponseWriter) WriteString(s string) (int, error) {
+	return w.Write([]byte(s))
+}
+
+func (w *strictExclusiveResponseWriter) Written() bool {
+	return w.ResponseRecorder.Code != 0 || w.ResponseRecorder.Body.Len() > 0
+}
+
+func (w *strictExclusiveResponseWriter) Size() int {
+	return w.ResponseRecorder.Body.Len()
+}
+
+func (w *strictExclusiveResponseWriter) Status() int {
+	if w.ResponseRecorder.Code == 0 {
+		return http.StatusOK
+	}
+	return w.ResponseRecorder.Code
+}
+
+func (w *strictExclusiveResponseWriter) Hijack() (any, any, error) {
+	return nil, nil, fmt.Errorf("not supported")
+}
+
+func (w *strictExclusiveResponseWriter) CloseNotify() <-chan bool {
+	return nil
+}
+
+func (w *strictExclusiveResponseWriter) Pusher() http.Pusher {
+	return nil
+}
+
+func TestOpenAIPassthroughEOFSynthesisStopsKeepaliveBeforeWriteRace(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	pipeR, pipeW := io.Pipe()
+	go func() {
+		defer func() { _ = pipeW.Close() }()
+		_, _ = io.WriteString(pipeW, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_eof_ka\"}}\n\n")
+		// Wait past the 1s keepalive interval so startOpenAISSEKeepalive actively beats on w.
+		time.Sleep(1150 * time.Millisecond)
+		// Emit non-retryable bare error then close immediately to trigger ensureResponseFailedTerminal at EOF.
+		_, _ = io.WriteString(pipeW, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"code\":\"invalid_prompt\",\"message\":\"Prompt violates policy\"}}\n\n")
+	}()
+
+	rec := httptest.NewRecorder()
+	ew := &strictExclusiveResponseWriter{ResponseRecorder: rec}
+	// Replace gin's ResponseWriter with strictExclusiveResponseWriter to verify mutual exclusion under -race.
+	c, _ := gin.CreateTestContext(rec)
+	c.Writer = &exclusiveGinResponseWriter{
+		ResponseWriter: c.Writer,
+		strict:         ew,
+	}
+	reqBody := []byte(`{"model":"gpt-5.1","stream":true,"input":"hello"}`)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(reqBody))
+	c.Request.Header.Set("User-Agent", "codex_cli_rs/0.1")
+
+	svc := newOverloadFixTestService(nil, 1)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       pipeR,
+	}
+	account := &Account{
+		ID:          88,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Status:      StatusActive,
+		Schedulable: true,
+		Extra:       map[string]any{"openai_passthrough": true},
+	}
+
+	_, err := svc.handleStreamingResponsePassthrough(context.Background(), resp, c, account, time.Now(), "gpt-5.1", "gpt-5.1")
+	require.EqualError(t, err, "upstream response failed: Prompt violates policy")
+	require.False(t, ew.overlapSeen.Load(), "keepalive goroutine overlapped with EOF synthesis writes")
+
+	out := ew.nonSyncBuf.String()
+	require.True(t, strings.HasPrefix(out, ": keepalive\n\n"), "expected keepalive before staged frames: %q", out)
+	require.Contains(t, out, "event: response.failed\n")
+	require.Contains(t, out, "Prompt violates policy")
+	require.Equal(t, 1, strings.Count(out, "event: response.failed\n"))
+}
+
+type exclusiveGinResponseWriter struct {
+	gin.ResponseWriter
+	strict *strictExclusiveResponseWriter
+}
+
+func (w *exclusiveGinResponseWriter) Header() http.Header {
+	return w.strict.Header()
+}
+
+func (w *exclusiveGinResponseWriter) WriteHeader(code int) {
+	w.strict.WriteHeader(code)
+}
+
+func (w *exclusiveGinResponseWriter) Write(data []byte) (int, error) {
+	return w.strict.Write(data)
+}
+
+func (w *exclusiveGinResponseWriter) WriteString(s string) (int, error) {
+	return w.strict.Write([]byte(s))
+}
+
+func (w *exclusiveGinResponseWriter) Flush() {
+	w.strict.Flush()
+}
+
+func (w *exclusiveGinResponseWriter) Written() bool {
+	return w.strict.Written()
+}
+
+func (w *exclusiveGinResponseWriter) Size() int {
+	return w.strict.Size()
+}
+
+func (w *exclusiveGinResponseWriter) Status() int {
+	return w.strict.Status()
 }

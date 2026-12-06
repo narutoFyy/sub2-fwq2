@@ -819,3 +819,118 @@ func TestOpenAINativeFirstOutputFailoverKeepsAttemptHeadersPrivateAfterKeepalive
 		t.Fatal("first account writer did not exit after timeout")
 	}
 }
+
+type failingFirstOutputDst struct {
+	limit   int
+	written int
+	err     error
+}
+
+func (w *failingFirstOutputDst) Write(p []byte) (int, error) {
+	if w.written >= w.limit {
+		return 0, w.err
+	}
+	remain := w.limit - w.written
+	if len(p) > remain {
+		w.written += remain
+		return remain, w.err
+	}
+	w.written += len(p)
+	return len(p), nil
+}
+
+func TestOpenAIFirstOutputStage_CommitFailureCleansUpSpoolFile(t *testing.T) {
+	downstreamErr := errors.New("downstream broken pipe")
+
+	t.Run("disk_spooled_stage_closes_and_deletes_temp_on_commit_error", func(t *testing.T) {
+		spoolDir := t.TempDir()
+		file, err := os.CreateTemp(spoolDir, "spool-persist-*")
+		require.NoError(t, err)
+		spoolPath := file.Name()
+		payload := bytes.Repeat([]byte("s"), 68*1024)
+		_, err = file.Write(payload)
+		require.NoError(t, err)
+
+		stage := newOpenAIFirstOutputStage(int64(len(payload)))
+		stage.size = int64(len(payload))
+		stage.tempFile = file
+		stage.tempPath = spoolPath
+		stage.removeFile = func(name string) error {
+			return os.Remove(name)
+		}
+		_, statErr := os.Stat(spoolPath)
+		require.NoError(t, statErr, "spool file must exist prior to CommitTo")
+
+		err = stage.CommitTo(&failingFirstOutputDst{limit: 1024, err: downstreamErr})
+		require.ErrorIs(t, err, downstreamErr)
+		require.True(t, stage.closed)
+		require.Nil(t, stage.tempFile)
+		require.Empty(t, stage.tempPath)
+		require.Zero(t, stage.Buffered())
+		_, statErr = os.Stat(spoolPath)
+		require.ErrorIs(t, statErr, os.ErrNotExist, "CommitTo failure must delete spool temp file cleanly")
+		require.NoError(t, stage.Close())
+	})
+
+	t.Run("passthrough_completedSpool_failure_leaves_zero_disk_spools", func(t *testing.T) {
+		spoolDir := t.TempDir()
+		t.Setenv("TMPDIR", spoolDir)
+		t.Setenv("TMP", spoolDir)
+		t.Setenv("TEMP", spoolDir)
+
+		prior := `data: {"type":"response.created","response":{"id":"resp_spool_fail","padding":"` + strings.Repeat("a", 7*1024*1024+512*1024) + `"}}` + "\n\n"
+		second := `data: {"type":"response.in_progress","response":{"id":"resp_spool_fail","padding":"` + strings.Repeat("b", 1024*1024) + `"}}` + "\n\n"
+		tail := "data: [DONE]\n\n"
+
+		gin.SetMode(gin.TestMode)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Writer = &failingResponseWriter{
+			ResponseWriter: c.Writer,
+			failAfterBytes: 128,
+			err:            downstreamErr,
+		}
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+		svc := &OpenAIGatewayService{
+			cfg:                  &config.Config{Gateway: config.GatewayConfig{MaxLineSize: 10 * 1024 * 1024}},
+			responseHeaderFilter: compileResponseHeaderFilter(&config.Config{}),
+		}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(prior + second + tail)),
+		}
+		_, err := svc.handleStreamingResponsePassthrough(
+			context.Background(),
+			resp,
+			c,
+			&Account{ID: 79, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Extra: map[string]any{"openai_passthrough": true}},
+			time.Now(),
+			"gpt-5.1",
+			"gpt-5.1",
+		)
+		require.NoError(t, err)
+
+		entries, readErr := os.ReadDir(spoolDir)
+		require.NoError(t, readErr)
+		require.Empty(t, entries, "passthrough spool failure must leave zero temp files in TMPDIR")
+	})
+}
+
+type failingResponseWriter struct {
+	gin.ResponseWriter
+	written        int
+	failAfterBytes int
+	err            error
+}
+
+func (w *failingResponseWriter) Write(p []byte) (int, error) {
+	if w.written >= w.failAfterBytes {
+		return 0, w.err
+	}
+	n, err := w.ResponseWriter.Write(p)
+	w.written += n
+	return n, err
+}
+
+func (w *failingResponseWriter) Flush() {}

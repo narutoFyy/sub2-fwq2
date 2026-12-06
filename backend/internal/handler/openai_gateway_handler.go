@@ -3705,7 +3705,7 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		h.handleFailoverExhaustedSimple(c, http.StatusBadGateway, streamStarted)
 		return
 	}
-	if service.StopOpenAICompactSSEKeepaliveCommitted(c) || service.IsOpenAISSECommitted(c) {
+	if service.ConsumeOpenAISSECommitted(c) {
 		streamStarted = true
 	}
 	if service.IsOpenAISSETerminalErrorDelivered(c) {
@@ -3803,7 +3803,8 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 
 	// 使用默认的错误映射
 	status, errType, errMsg := h.mapUpstreamError(statusCode)
-	h.handleStreamingAwareError(c, status, errType, errMsg, streamStarted)
+	errCode := service.ExtractOpenAIFailoverPreservedErrorCode(failoverErr)
+	h.handleStreamingAwareErrorWithCode(c, status, errType, errCode, errMsg, streamStarted, false)
 }
 
 // applyOpenAIFailoverPassthroughRule applies a configured error passthrough

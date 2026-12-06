@@ -1704,7 +1704,8 @@ func openAIStreamFailedEventSemanticStatus(payload []byte, message string) int {
 	combined := strings.TrimSpace(errType + " " + code + " " + strings.ToLower(strings.TrimSpace(message)))
 	for _, path := range openAIStreamErrorStatusPaths {
 		if status := int(gjson.GetBytes(payload, path).Int()); status == http.StatusUnauthorized ||
-			status == http.StatusForbidden || status == http.StatusTooManyRequests || status == 529 {
+			status == http.StatusForbidden || status == http.StatusTooManyRequests ||
+			status == http.StatusServiceUnavailable || status == 529 {
 			return status
 		}
 	}
@@ -1732,12 +1733,8 @@ func openAIStreamFailureStatus(payload []byte, message string) int {
 	}
 	semanticStatus := openAIStreamFailedEventSemanticStatus(payload, message)
 	switch semanticStatus {
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests, 529:
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests, http.StatusServiceUnavailable, 529:
 		return semanticStatus
-	case http.StatusServiceUnavailable:
-		if isOpenAIUpstreamCapacityShedEvent(payload) {
-			return semanticStatus
-		}
 	}
 	return http.StatusBadGateway
 }
@@ -2166,11 +2163,15 @@ func (s *OpenAIGatewayService) newOpenAIStreamFailoverErrorWithModel(
 	if statusCode == http.StatusTooManyRequests {
 		errType = "rate_limit_error"
 	}
+	errObj := gin.H{
+		"type":    errType,
+		"message": message,
+	}
+	if rawCode := extractOpenAISSEEventErrorCodePreserveCase(payload); rawCode != "" {
+		errObj["code"] = SanitizeOpenAICapacityShedClientCode(rawCode)
+	}
 	body, _ := json.Marshal(gin.H{
-		"error": gin.H{
-			"type":    errType,
-			"message": message,
-		},
+		"error": errObj,
 	})
 	retryableOnSameAccount := openAIStreamFailedEventRetryableOnSameAccount(account, payload, message)
 	// 流终止事件承载在 HTTP 200 内，外层响应头描述的是成功流状态，而不是语义上的
@@ -2191,6 +2192,40 @@ func (s *OpenAIGatewayService) newOpenAIStreamFailoverErrorWithModel(
 	// only typed access/capacity failures need the original payload downstream.
 	failoverErr.ResponseBody = body
 	return failoverErr
+}
+
+// ExtractOpenAIFailoverPreservedErrorCode extracts client-safe error codes that
+// must survive failover exhaustion (preserving rate_limit_exceeded while
+// rewriting capacity-shed codes to server_error and suppressing internal codes).
+func ExtractOpenAIFailoverPreservedErrorCode(failoverErr *UpstreamFailoverError) string {
+	if failoverErr == nil {
+		return ""
+	}
+	if failoverErr.IsOpenAICapacityShed() {
+		return openAICapacityShedRetryableClientCode
+	}
+	checkPayload := func(payload []byte) string {
+		if len(payload) == 0 {
+			return ""
+		}
+		code := SanitizeOpenAICapacityShedClientCode(firstNonEmpty(
+			extractOpenAISSEEventErrorCodePreserveCase(payload),
+			extractUpstreamErrorCode(payload),
+		))
+		if strings.EqualFold(code, "rate_limit_exceeded") {
+			return "rate_limit_exceeded"
+		}
+		return ""
+	}
+	if code := checkPayload(failoverErr.ResponseBody); code != "" {
+		return code
+	}
+	if failoverErr.StreamFailedFrame != nil {
+		if code := checkPayload(failoverErr.StreamFailedFrame.Payload); code != "" {
+			return code
+		}
+	}
+	return ""
 }
 
 // nonStreamingTerminalFailureFailover applies the streaming path's terminal-event
@@ -2382,9 +2417,12 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		return true
 	}
 	writePendingStage := func() bool {
+		stopKeepalive()
 		if completedSpool != nil && !completedSpool.closed {
 			if err := completedSpool.CommitTo(w); err != nil {
+				_ = completedSpool.Close()
 				completedSpool = nil
+				pendingStage.release()
 				clientDisconnected = true
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
 				return false
@@ -2404,6 +2442,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		if !sawBareError || sawResponseFailed || failureDelivered {
 			return
 		}
+		// Ensure keepalive goroutine is stopped before writing any EOF synthetic
+		// frame onto w to avoid concurrent writes and out-of-order SSE frames.
+		stopKeepalive()
 		if bareErrorAccountSideEffectsPending {
 			s.handleOpenAIStreamTerminalAccountSideEffects(c, account, bareErrorPayload, failedMessage, resp.Header, mappedModel)
 			bareErrorAccountSideEffectsPending = false

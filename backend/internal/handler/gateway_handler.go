@@ -2052,7 +2052,13 @@ func (h *GatewayHandler) handleStreamingAwareError(c *gin.Context, status int, e
 }
 
 func (h *GatewayHandler) handleStreamingAwareErrorWithCode(c *gin.Context, status int, errType, code, message string, streamStarted bool) {
+	if service.ConsumeOpenAISSECommitted(c) || gatewayStreamHasOnlyHeartbeats(c) {
+		streamStarted = true
+	}
 	if streamStarted {
+		if service.IsOpenAISSETerminalErrorDelivered(c) {
+			return
+		}
 		// 响应状态码已固化为 200（ping/部分数据已 flush），错误只能就地以 SSE 帧回传。
 		// 标记本次流内错误，供 ops_error_logger 补记——否则该中间件按 status>=400 采集，
 		// 这类挂在 200 流上的失败（如并发限流回退）不会进错误看板。
@@ -2100,7 +2106,14 @@ func (h *GatewayHandler) ensureForwardErrorResponse(c *gin.Context, streamStarte
 		failoverClientGone(c)
 		return false
 	}
-	if service.IsResponseCommitted(c) {
+	if service.IsOpenAISSETerminalErrorDelivered(c) {
+		return false
+	}
+	if service.ConsumeOpenAISSECommitted(c) || gatewayStreamHasOnlyHeartbeats(c) {
+		streamStarted = true
+	}
+	compactKeepaliveCommitted := service.IsOpenAISSECommitted(c) && service.OpenAICompactKeepaliveAdjustedWrittenSize(c) <= 0
+	if service.IsResponseCommitted(c) && !compactKeepaliveCommitted {
 		return false
 	}
 	if c.Writer.Written() {

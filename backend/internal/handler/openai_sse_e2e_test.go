@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -954,5 +955,341 @@ func TestOpenAISSEE2E_KeepaliveFirstBeatRaceHandler(t *testing.T) {
 			require.Greater(t, sawKeepaliveCommitted, 0, "expected keepalive-committed branch in handler race test")
 			require.Greater(t, sawJSONFallback, 0, "expected pre-commit JSON branch in handler race test")
 		})
+	}
+}
+
+type delayedSlotConcurrencyCache struct {
+	*fakeConcurrencyCache
+	calls atomic.Int64
+}
+
+func (c *delayedSlotConcurrencyCache) AcquireUserSlot(_ context.Context, _ int64, _ int, _ string) (bool, error) {
+	// First check fails so ConcurrencyHelper enters waitForSlotWithPingTimeout and
+	// emits real SSE ping bytes (:\n\n) before acquiring the user slot.
+	return c.calls.Add(1) > 1, nil
+}
+
+type profitVetoRefreshSchedulerCache struct {
+	*fakeSchedulerCache
+	staleTime   time.Time
+	refreshTime time.Time
+}
+
+func (c *profitVetoRefreshSchedulerCache) GetAccount(_ context.Context, id int64) (*service.Account, error) {
+	for _, acc := range c.accounts {
+		if acc != nil && acc.ID == id {
+			cloned := *acc
+			cloned.RateMultiplier = float64Ptr(5.0)
+			cloned.UpdatedAt = c.refreshTime
+			return &cloned, nil
+		}
+	}
+	return nil, nil
+}
+
+func float64Ptr(v float64) *float64 { return &v }
+
+func TestGatewayHandlerResponses_PostKeepaliveErrorsEmitSingleResponseFailed(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	protocols := []struct {
+		name  string
+		major int
+	}{
+		{name: "HTTP1", major: 1},
+		{name: "HTTP2", major: 2},
+	}
+
+	type testCase struct {
+		name           string
+		rateLimit5h    float64
+		enableRateCfg  bool
+		profitControl  bool
+		accountCount   int
+		wantCodeSubstr string
+	}
+	cases := []testCase{
+		{
+			name:           "billing_check_failed_after_slot_wait",
+			rateLimit5h:    10,
+			enableRateCfg:  true,
+			accountCount:   1,
+			wantCodeSubstr: "billing_service_error",
+		},
+		{
+			name:           "account_select_failed_after_slot_wait",
+			accountCount:   0,
+			wantCodeSubstr: "server_error",
+		},
+		{
+			name:           "profit_veto_exhausted_after_slot_wait",
+			profitControl:  true,
+			accountCount:   6,
+			wantCodeSubstr: "server_error",
+		},
+	}
+
+	t0 := time.Now().Add(-time.Minute)
+	for _, proto := range protocols {
+		for _, tc := range cases {
+			t.Run(proto.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				groupID := int64(9410)
+				group := &service.Group{
+					ID:                   groupID,
+					Hydrated:             true,
+					Platform:             service.PlatformAnthropic,
+					Status:               service.StatusActive,
+					RateMultiplier:       1.0,
+					ProfitControlEnabled: tc.profitControl,
+					ProfitMinMargin:      0.2,
+				}
+				var accounts []*service.Account
+				for i := 1; i <= tc.accountCount; i++ {
+					id := int64(9400 + i)
+					accounts = append(accounts, &service.Account{
+						ID:             id,
+						Name:           "e2e-gw-resp-acc",
+						Platform:       service.PlatformAnthropic,
+						Type:           service.AccountTypeAPIKey,
+						Status:         service.StatusActive,
+						Schedulable:    true,
+						Concurrency:    5,
+						RateMultiplier: float64Ptr(0.5),
+						UpdatedAt:      t0,
+						AccountGroups:  []service.AccountGroup{{AccountID: id, GroupID: groupID}},
+					})
+				}
+
+				baseCache := &fakeSchedulerCache{accounts: accounts}
+				var schedCache service.SchedulerCache = baseCache
+				if tc.profitControl {
+					schedCache = &profitVetoRefreshSchedulerCache{
+						fakeSchedulerCache: baseCache,
+						staleTime:          t0,
+						refreshTime:        t0.Add(10 * time.Second),
+					}
+				}
+				schedulerSnapshot := service.NewSchedulerSnapshotService(schedCache, nil, nil, nil, nil)
+				gatewayService := service.NewGatewayService(
+					nil, &fakeGroupRepo{group: group}, nil, nil, nil, nil, nil, nil, nil,
+					schedulerSnapshot, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+				)
+				cfg := &config.Config{
+					RunMode:                       config.RunModeSimple,
+					SimpleModeKeyRateLimitEnabled: tc.enableRateCfg,
+				}
+				billingCacheService := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+				t.Cleanup(billingCacheService.Stop)
+
+				slotCache := &delayedSlotConcurrencyCache{fakeConcurrencyCache: &fakeConcurrencyCache{}}
+				h := &GatewayHandler{
+					gatewayService:      gatewayService,
+					billingCacheService: billingCacheService,
+					concurrencyHelper:   NewConcurrencyHelper(service.NewConcurrencyService(slotCache), SSEPingFormatComment, 5*time.Millisecond),
+					maxAccountSwitches:  2,
+					cfg:                 cfg,
+				}
+
+				router := gin.New()
+				router.POST("/v1/responses", func(c *gin.Context) {
+					c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
+						ID:          9450,
+						UserID:      9460,
+						GroupID:     &groupID,
+						Group:       group,
+						RateLimit5h: tc.rateLimit5h,
+						Status:      service.StatusActive,
+						User:        &service.User{ID: 9460, Concurrency: 10, Balance: 100},
+					})
+					c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 9460, Concurrency: 10})
+					h.Responses(c)
+				})
+
+				srv := httptest.NewUnstartedServer(router)
+				if proto.major == 2 {
+					srv.EnableHTTP2 = true
+					srv.StartTLS()
+				} else {
+					srv.Start()
+				}
+				t.Cleanup(srv.Close)
+
+				client := srv.Client()
+				client.Timeout = 10 * time.Second
+				req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", strings.NewReader(`{"model":"claude-sonnet-4-5","stream":true,"input":"hello"}`))
+				require.NoError(t, err)
+				req.Header.Set("Content-Type", "application/json")
+				resp, err := client.Do(req)
+				require.NoError(t, err)
+				defer resp.Body.Close()
+
+				require.Equal(t, proto.major, resp.ProtoMajor)
+				require.Equal(t, http.StatusOK, resp.StatusCode)
+				require.Contains(t, strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+
+				rawBytes, err := io.ReadAll(resp.Body)
+				require.NoError(t, err)
+				rawBody := string(rawBytes)
+				require.True(t, strings.HasPrefix(rawBody, ":"), "expected real slot-wait SSE ping prefix; body=%q", rawBody)
+				require.NotContains(t, rawBody, "\n{", "raw JSON must never be written after SSE 200 commit; body=%q", rawBody)
+
+				frames := parseStrictSSEStream(t, rawBody)
+				require.Equal(t, 1, len(frames), "expected exactly one response.failed terminal frame; body=%q", rawBody)
+				require.Equal(t, "response.failed", frames[0].Event)
+				require.Equal(t, "failed", gjson.Get(frames[0].Data[0], "response.status").String())
+				require.Equal(t, tc.wantCodeSubstr, gjson.Get(frames[0].Data[0], "response.error.code").String())
+			})
+		}
+	}
+}
+
+func TestOpenAISSEE2E_ChatKeepaliveFailoverExhaustedPreservesRateLimitExceeded(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	protocols := []struct {
+		name  string
+		major int
+	}{
+		{name: "HTTP1", major: 1},
+		{name: "HTTP2", major: 2},
+	}
+
+	modes := []struct {
+		name        string
+		acc1SSE     bool
+		acc2SSE     bool
+		reqPayload  string
+	}{
+		{
+			name:       "http_429_rate_limit_exceeded",
+			reqPayload: `{"model":"gpt-5.4","stream":true,"messages":[{"role":"user","content":"hello"}]}`,
+		},
+		{
+			name:       "stream_error_rate_limit_exceeded",
+			acc1SSE:    true,
+			acc2SSE:    true,
+			reqPayload: `{"model":"gpt-5.4","stream":true,"messages":[{"role":"user","content":"hello"}]}`,
+		},
+	}
+
+	for _, proto := range protocols {
+		for _, mode := range modes {
+			t.Run(proto.name+"/"+mode.name, func(t *testing.T) {
+				t.Parallel()
+
+				accounts := []service.Account{
+					{
+						ID: 1, Name: "e2e-chat-rl-acc1", Platform: service.PlatformOpenAI,
+						Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
+						Concurrency: 1, Priority: 0,
+						Credentials: map[string]any{
+							"api_key":               "sk-chat-1",
+							"base_url":              "https://api.example.test/v1",
+							"pool_mode":             true,
+							"pool_mode_retry_count": -1,
+						},
+					},
+					{
+						ID: 2, Name: "e2e-chat-rl-acc2", Platform: service.PlatformOpenAI,
+						Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
+						Concurrency: 1, Priority: 1,
+						Credentials: map[string]any{
+							"api_key":               "sk-chat-2",
+							"base_url":              "https://api.example.test/v1",
+							"pool_mode":             true,
+							"pool_mode_retry_count": -1,
+						},
+					},
+				}
+
+				upstream := &sseE2EUpstream{
+					fn: func(_ *http.Request, accountID int64) (*http.Response, error) {
+						if accountID == 1 && mode.acc1SSE {
+							pipeR1, pipeW1 := io.Pipe()
+							go func() {
+								defer func() { _ = pipeW1.Close() }()
+								time.Sleep(1100 * time.Millisecond)
+								_, _ = io.WriteString(pipeW1, strings.Join([]string{
+									`event: error`,
+									`data: {"type":"error","error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"Rate limit exceeded on account 1"}}`,
+									``,
+									``,
+								}, "\n"))
+							}()
+							return &http.Response{
+								StatusCode: http.StatusOK,
+								Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+								Body:       pipeR1,
+							}, nil
+						}
+						if accountID == 1 {
+							time.Sleep(1100 * time.Millisecond)
+						}
+						if accountID == 2 && mode.acc2SSE {
+							sseBody := strings.Join([]string{
+								`event: error`,
+								`data: {"type":"error","error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"Rate limit exceeded on account 2"}}`,
+								``,
+								``,
+							}, "\n")
+							return &http.Response{
+								StatusCode: http.StatusOK,
+								Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+								Body:       io.NopCloser(strings.NewReader(sseBody)),
+							}, nil
+						}
+						return &http.Response{
+							StatusCode: http.StatusTooManyRequests,
+							Header:     http.Header{"Content-Type": []string{"application/json"}},
+							Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"Rate limit exceeded on account"}}`)),
+						}, nil
+					},
+				}
+
+				srv, client := newCrossProtocolSSEE2EFixture(t, service.PlatformOpenAI, accounts, 1, upstream, proto.major, true)
+				req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/chat/completions", strings.NewReader(mode.reqPayload))
+				require.NoError(t, err)
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("User-Agent", "codex_cli_rs/0.1")
+
+				resp, err := client.Do(req)
+				require.NoError(t, err)
+				defer resp.Body.Close()
+
+				require.Equal(t, proto.major, resp.ProtoMajor)
+				require.Equal(t, http.StatusOK, resp.StatusCode)
+				require.Contains(t, strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+
+				rawBytes, err := io.ReadAll(resp.Body)
+				require.NoError(t, err)
+				rawBody := string(rawBytes)
+				require.True(t, strings.HasPrefix(rawBody, ":"), "expected keepalive prefix; body=%q", rawBody)
+				require.Equal(t, []int64{1, 2}, upstream.callIDs())
+
+				frames := parseStrictSSEStream(t, rawBody)
+				errFrames := 0
+				doneCount := 0
+				sawRateLimitCode := false
+				for _, fr := range frames {
+					for _, d := range fr.Data {
+						if d == "[DONE]" {
+							doneCount++
+							continue
+						}
+						if gjson.Valid(d) && gjson.Get(d, "error").Exists() {
+							errFrames++
+							if gjson.Get(d, "error.code").String() == "rate_limit_exceeded" {
+								sawRateLimitCode = true
+							}
+						}
+					}
+				}
+				require.Equal(t, 1, errFrames, "expected single Chat SSE error frame; body=%q", rawBody)
+				require.True(t, sawRateLimitCode, "expected preserved error.code=rate_limit_exceeded; body=%q", rawBody)
+				require.Equal(t, 1, doneCount, "expected exactly one [DONE]; body=%q", rawBody)
+				require.Equal(t, []string{"[DONE]"}, frames[len(frames)-1].Data)
+			})
+		}
 	}
 }

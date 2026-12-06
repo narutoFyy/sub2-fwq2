@@ -381,24 +381,27 @@ func (s *openAIFirstOutputStage) CommitTo(dst io.Writer) error {
 	if s == nil || s.closed {
 		return os.ErrClosed
 	}
+	var copyErr error
 	if s.tempFile == nil {
 		if _, err := io.Copy(dst, bytes.NewReader(s.memory.Bytes())); err != nil {
-			return err
+			copyErr = err
 		}
 	} else {
 		if _, err := s.tempFile.Seek(0, io.SeekStart); err != nil {
-			return fmt.Errorf("seek first-output spool: %w", err)
-		}
-		if _, err := io.CopyN(dst, s.tempFile, s.size); err != nil {
-			return err
+			copyErr = fmt.Errorf("seek first-output spool: %w", err)
+		} else if _, err := io.CopyN(dst, s.tempFile, s.size); err != nil {
+			copyErr = err
 		}
 	}
 	if err := s.Close(); err != nil {
+		if copyErr != nil {
+			return errors.Join(copyErr, err)
+		}
 		// Delivery succeeded. Preserve cleanup failures for the handler's deferred
 		// cleanup/logging pass instead of turning committed bytes into a stream error.
 		s.cleanupErr = errors.Join(s.cleanupErr, err)
 	}
-	return nil
+	return copyErr
 }
 
 func (s *openAIFirstOutputStage) Close() error {

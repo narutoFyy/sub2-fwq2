@@ -405,6 +405,16 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 // responsesErrorResponse writes an error in OpenAI Responses API format.
 func (h *GatewayHandler) responsesErrorResponse(c *gin.Context, status int, code, message string) {
+	if service.ConsumeOpenAISSECommitted(c) || gatewayStreamHasOnlyHeartbeats(c) {
+		if service.IsOpenAISSETerminalErrorDelivered(c) {
+			return
+		}
+		service.MarkOpsStreamError(c, code, message, status)
+		writeResponsesFailedSSE(c, code, "", message)
+		return
+	}
+	service.ClearUncommittedOpenAISSEHeaders(c)
+	service.MarkResponseCommitted(c)
 	c.JSON(status, gin.H{
 		"error": gin.H{
 			"code":    code,
@@ -437,13 +447,17 @@ func (h *GatewayHandler) handleResponsesFailoverExhausted(c *gin.Context, lastEr
 	} else if lastErr != nil && statusCode == http.StatusTooManyRequests {
 		status, code, message = http.StatusTooManyRequests, "rate_limit_error", "All available accounts are currently rate-limited. Please retry later."
 	}
+	if service.ConsumeOpenAISSECommitted(c) {
+		streamStarted = true
+	}
 	if streamStarted {
 		// A slot-wait heartbeat commits HTTP 200 before any upstream response.
 		// In that case a terminal frame is still required; once any semantic or
 		// official terminal bytes exist, preserve them without appending a second
 		// generic response.failed.
 		service.MarkOpsStreamError(c, code, message, status)
-		if c != nil && c.Writer != nil && !service.IsOpenAISSETerminalErrorDelivered(c) && (c.Writer.Size() <= 0 || gatewayStreamHasOnlyHeartbeats(c)) {
+		if c != nil && c.Writer != nil && !service.IsOpenAISSETerminalErrorDelivered(c) &&
+			(c.Writer.Size() <= 0 || gatewayStreamHasOnlyHeartbeats(c) || (service.IsOpenAISSECommitted(c) && service.OpenAICompactKeepaliveAdjustedWrittenSize(c) <= 0)) {
 			writeResponsesFailedSSE(c, code, "", message)
 		}
 		return
