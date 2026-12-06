@@ -582,6 +582,11 @@ func (s *AntigravityGatewayService) writeAntigravityCompatError(
 	errType string,
 	message string,
 ) error {
+	if ConsumeOpenAISSECommitted(c) {
+		writeOpenAIErrorResponseAware(c, status, errType, errType, "", message)
+		return errors.New(message)
+	}
+	ClearUncommittedOpenAISSEHeaders(c)
 	MarkResponseCommitted(c)
 	c.JSON(status, gin.H{
 		"error": gin.H{
@@ -601,7 +606,6 @@ func (s *AntigravityGatewayService) writeMappedAntigravityCompatError(
 	upstreamRequestID string,
 	body []byte,
 ) error {
-	MarkResponseCommitted(c)
 	message := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractAntigravityErrorMessage(body)))
 	setOpsUpstreamError(c, upstreamStatus, message, s.getUpstreamErrorDetail(body))
 	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
@@ -615,9 +619,17 @@ func (s *AntigravityGatewayService) writeMappedAntigravityCompatError(
 		Kind:               "http_error",
 		Message:            message,
 	})
-	c.JSON(mapUpstreamStatusCode(upstreamStatus), gin.H{
+	clientStatus := mapUpstreamStatusCode(upstreamStatus)
+	clientMsg := getPassthroughOrDefault(message, "Upstream request failed")
+	if ConsumeOpenAISSECommitted(c) {
+		writeOpenAIErrorResponseAware(c, clientStatus, "upstream_error", "upstream_error", "", clientMsg)
+		return fmt.Errorf("upstream error: %d %s", upstreamStatus, message)
+	}
+	ClearUncommittedOpenAISSEHeaders(c)
+	MarkResponseCommitted(c)
+	c.JSON(clientStatus, gin.H{
 		"error": gin.H{
-			"message": getPassthroughOrDefault(message, "Upstream request failed"),
+			"message": clientMsg,
 			"type":    "upstream_error",
 			"param":   nil,
 			"code":    nil,

@@ -3792,8 +3792,10 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		return
 	}
 
+	errCode := service.ExtractOpenAIFailoverPreservedErrorCode(failoverErr)
+
 	// 先检查透传规则
-	if h.applyOpenAIFailoverPassthroughRule(c, statusCode, responseBody, streamStarted) {
+	if h.applyOpenAIFailoverPassthroughRuleWithCode(c, statusCode, responseBody, errCode, streamStarted) {
 		return
 	}
 
@@ -3803,7 +3805,6 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 
 	// 使用默认的错误映射
 	status, errType, errMsg := h.mapUpstreamError(statusCode)
-	errCode := service.ExtractOpenAIFailoverPreservedErrorCode(failoverErr)
 	h.handleStreamingAwareErrorWithCode(c, status, errType, errCode, errMsg, streamStarted, false)
 }
 
@@ -3818,6 +3819,20 @@ func (h *OpenAIGatewayHandler) applyOpenAIFailoverPassthroughRule(
 	c *gin.Context,
 	statusCode int,
 	responseBody []byte,
+	streamStarted bool,
+) bool {
+	errCode := service.ExtractOpenAIFailoverPreservedErrorCode(&service.UpstreamFailoverError{
+		StatusCode:   statusCode,
+		ResponseBody: responseBody,
+	})
+	return h.applyOpenAIFailoverPassthroughRuleWithCode(c, statusCode, responseBody, errCode, streamStarted)
+}
+
+func (h *OpenAIGatewayHandler) applyOpenAIFailoverPassthroughRuleWithCode(
+	c *gin.Context,
+	statusCode int,
+	responseBody []byte,
+	errCode string,
 	streamStarted bool,
 ) bool {
 	if h.errorPassthroughService == nil || statusCode <= 0 || len(responseBody) == 0 {
@@ -3842,7 +3857,7 @@ func (h *OpenAIGatewayHandler) applyOpenAIFailoverPassthroughRule(
 		c.Set(service.OpsSkipPassthroughKey, true)
 	}
 
-	h.handleStreamingAwareError(c, respCode, "upstream_error", msg, streamStarted)
+	h.handleStreamingAwareErrorWithCode(c, respCode, "upstream_error", errCode, msg, streamStarted, false)
 	return true
 }
 

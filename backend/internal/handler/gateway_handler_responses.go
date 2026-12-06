@@ -352,6 +352,10 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if err != nil {
 			var refusal *service.AnthropicRefusalForwardedError
 			if errors.As(err, &refusal) {
+				if (service.ConsumeOpenAISSECommitted(c) || gatewayStreamHasOnlyHeartbeats(c)) && !service.IsOpenAISSETerminalErrorDelivered(c) {
+					service.MarkOpsStreamError(c, service.AnthropicRefusalBlockedErrorCode, "Request blocked by upstream refusal policy", refusal.StatusCode)
+					writeResponsesFailedSSE(c, service.AnthropicRefusalBlockedErrorCode, service.AnthropicRefusalBlockedErrorCode, "Request blocked by upstream refusal policy")
+				}
 				if result != nil {
 					submitForwardUsage(result)
 				}

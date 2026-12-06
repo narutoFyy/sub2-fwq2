@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/model"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -517,6 +518,21 @@ func newCrossProtocolSSEE2EFixture(
 	protoMajor int,
 	preCommitKeepalive bool,
 ) (*httptest.Server, *http.Client) {
+	return newCrossProtocolSSEE2EFixtureWithPassthrough(
+		t, groupPlatform, accounts, keepaliveSec, upstream, protoMajor, preCommitKeepalive, nil,
+	)
+}
+
+func newCrossProtocolSSEE2EFixtureWithPassthrough(
+	t *testing.T,
+	groupPlatform string,
+	accounts []service.Account,
+	keepaliveSec int,
+	upstream service.HTTPUpstream,
+	protoMajor int,
+	preCommitKeepalive bool,
+	errorPassthrough *service.ErrorPassthroughService,
+) (*httptest.Server, *http.Client) {
 	t.Helper()
 	cfg := &config.Config{
 		RunMode: config.RunModeSimple,
@@ -542,7 +558,7 @@ func newCrossProtocolSSEE2EFixture(
 		service.NewConcurrencyService(nil),
 		billing,
 		service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg),
-		nil, nil, nil, nil, cfg,
+		nil, errorPassthrough, nil, nil, cfg,
 	)
 	h.maxAccountSwitches = 2
 
@@ -1291,5 +1307,357 @@ func TestOpenAISSEE2E_ChatKeepaliveFailoverExhaustedPreservesRateLimitExceeded(t
 				require.Equal(t, []string{"[DONE]"}, frames[len(frames)-1].Data)
 			})
 		}
+	}
+}
+
+type agTokenCacheStub struct {
+	token string
+}
+
+func (c *agTokenCacheStub) GetAccessToken(context.Context, string) (string, error) {
+	return c.token, nil
+}
+func (c *agTokenCacheStub) SetAccessToken(context.Context, string, string, time.Duration) error {
+	return nil
+}
+func (c *agTokenCacheStub) DeleteAccessToken(context.Context, string) error { return nil }
+func (c *agTokenCacheStub) AcquireRefreshLock(context.Context, string, time.Duration) (bool, error) {
+	return true, nil
+}
+func (c *agTokenCacheStub) ReleaseRefreshLock(context.Context, string) error { return nil }
+
+type agE2ESettingRepoStub struct{ service.SettingRepository }
+
+func (agE2ESettingRepoStub) GetValue(context.Context, string) (string, error) {
+	return "", service.ErrSettingNotFound
+}
+
+func TestGatewayHandlerResponses_AntigravityPostKeepaliveErrorsEmitSingleResponseFailed(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	protocols := []struct {
+		name  string
+		major int
+	}{
+		{name: "HTTP1", major: 1},
+		{name: "HTTP2", major: 2},
+	}
+
+	type testCase struct {
+		name           string
+		upstreamStatus int
+		upstreamBody   string
+		localRefusal   bool
+		wantCode       string
+		wantSubstr     string
+	}
+	cases := []testCase{
+		{
+			name:           "upstream_refusal_post_keepalive",
+			upstreamStatus: http.StatusBadRequest,
+			upstreamBody:   `{"type":"error","error":{"type":"refusal","code":"refusal","stop_reason":"refusal","message":"Claude refusal (cyber)"}}`,
+			wantCode:       service.AnthropicRefusalBlockedErrorCode,
+			wantSubstr:     "Claude refusal",
+		},
+		{
+			name:           "upstream_http_400_post_keepalive",
+			upstreamStatus: http.StatusBadRequest,
+			upstreamBody:   `{"error":{"type":"invalid_request_error","message":"Antigravity rejected malformed schema"}}`,
+			wantCode:       "upstream_error",
+			wantSubstr:     "Upstream request failed",
+		},
+		{
+			name:         "local_refusal_preflight_post_keepalive",
+			localRefusal: true,
+			wantCode:     service.AnthropicRefusalBlockedErrorCode,
+			wantSubstr:   "Local refusal policy blocked",
+		},
+	}
+
+	for _, proto := range protocols {
+		for _, tc := range cases {
+			t.Run(proto.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				groupID := int64(9510)
+				group := &service.Group{
+					ID:       groupID,
+					Hydrated: true,
+					Platform: service.PlatformAntigravity,
+					Status:   service.StatusActive,
+				}
+				accounts := []*service.Account{
+					{
+						ID:          9501,
+						Name:        "e2e-ag-acc1",
+						Platform:    service.PlatformAntigravity,
+						Type:        service.AccountTypeOAuth,
+						Status:      service.StatusActive,
+						Schedulable: true,
+						Concurrency: 5,
+						Credentials: map[string]any{
+							"access_token": "ag-tok-1",
+							"project_id":   "proj-9501",
+						},
+						AccountGroups: []service.AccountGroup{{AccountID: 9501, GroupID: groupID}},
+					},
+					{
+						ID:          9502,
+						Name:        "e2e-ag-acc2",
+						Platform:    service.PlatformAntigravity,
+						Type:        service.AccountTypeOAuth,
+						Status:      service.StatusActive,
+						Schedulable: true,
+						Concurrency: 5,
+						Priority:    1,
+						Credentials: map[string]any{
+							"access_token": "ag-tok-2",
+							"project_id":   "proj-9502",
+						},
+						AccountGroups: []service.AccountGroup{{AccountID: 9502, GroupID: groupID}},
+					},
+				}
+
+				upstream := &sseE2EUpstream{
+					fn: func(_ *http.Request, _ int64) (*http.Response, error) {
+						return &http.Response{
+							StatusCode: tc.upstreamStatus,
+							Header:     http.Header{"Content-Type": []string{"application/json"}},
+							Body:       io.NopCloser(strings.NewReader(tc.upstreamBody)),
+						}, nil
+					},
+				}
+
+				schedSnapshot := service.NewSchedulerSnapshotService(&fakeSchedulerCache{accounts: accounts}, nil, nil, nil, nil)
+				gatewayService := service.NewGatewayService(
+					nil, &fakeGroupRepo{group: group}, nil, nil, nil, nil, nil, nil, nil,
+					schedSnapshot, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+				)
+				agTokenProvider := service.NewAntigravityTokenProvider(nil, &agTokenCacheStub{token: "fresh-ag-tok"}, nil)
+				cfg := &config.Config{
+					RunMode: config.RunModeSimple,
+					Security: config.SecurityConfig{
+						URLAllowlist: config.URLAllowlistConfig{Enabled: false},
+					},
+				}
+				settingSvc := service.NewSettingService(&agE2ESettingRepoStub{}, cfg)
+				agService := service.NewAntigravityGatewayService(
+					nil, nil, schedSnapshot, agTokenProvider, nil, upstream, settingSvc, nil,
+				)
+				billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+				t.Cleanup(billing.Stop)
+
+				slotCache := &delayedSlotConcurrencyCache{fakeConcurrencyCache: &fakeConcurrencyCache{}}
+				h := &GatewayHandler{
+					gatewayService:            gatewayService,
+					antigravityGatewayService: agService,
+					billingCacheService:       billing,
+					concurrencyHelper:         NewConcurrencyHelper(service.NewConcurrencyService(slotCache), SSEPingFormatComment, 5*time.Millisecond),
+					maxAccountSwitches:        2,
+					cfg:                       cfg,
+				}
+
+				router := gin.New()
+				router.POST("/v1/responses", func(c *gin.Context) {
+					c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
+						ID:      9550,
+						UserID:  9560,
+						GroupID: &groupID,
+						Group:   group,
+						Status:  service.StatusActive,
+						User:    &service.User{ID: 9560, Concurrency: 10, Balance: 100},
+					})
+					c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 9560, Concurrency: 10})
+					if tc.localRefusal {
+						// Mirror post-wait SSE heartbeat committed before local refusal check in ForwardAsResponses.
+						rawBody, _ := io.ReadAll(c.Request.Body)
+						_ = c.Request.Body.Close()
+						c.Request.Body = io.NopCloser(bytes.NewReader(rawBody))
+						c.Writer.Header().Set("Content-Type", "text/event-stream")
+						c.Writer.WriteHeader(http.StatusOK)
+						_, _ = c.Writer.Write([]byte(":\n\n"))
+						if fl, ok := c.Writer.(http.Flusher); ok {
+							fl.Flush()
+						}
+						service.MarkOpenAISSECommitted(c)
+						service.BindCompatRefusalPreflight(c, func(_ []byte) *service.AnthropicRefusalDecision {
+							return &service.AnthropicRefusalDecision{
+								Blocked:    true,
+								StatusCode: http.StatusBadRequest,
+								ErrorCode:  service.AnthropicRefusalBlockedErrorCode,
+								Message:    "Local refusal policy blocked request",
+								Category:   "cyber",
+							}
+						})
+						_, err := h.antigravityGatewayService.ForwardAsResponses(c.Request.Context(), c, accounts[0], rawBody, nil)
+						var refusal *service.AnthropicRefusalForwardedError
+						require.ErrorAs(t, err, &refusal)
+						return
+					}
+					h.Responses(c)
+				})
+
+				srv := httptest.NewUnstartedServer(router)
+				if proto.major == 2 {
+					srv.EnableHTTP2 = true
+					srv.StartTLS()
+				} else {
+					srv.Start()
+				}
+				t.Cleanup(srv.Close)
+
+				client := srv.Client()
+				client.Timeout = 10 * time.Second
+				req, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", strings.NewReader(`{"model":"claude-sonnet-4-5","stream":true,"input":"hello"}`))
+				require.NoError(t, err)
+				req.Header.Set("Content-Type", "application/json")
+				resp, err := client.Do(req)
+				require.NoError(t, err)
+				defer resp.Body.Close()
+
+				require.Equal(t, proto.major, resp.ProtoMajor)
+				require.Equal(t, http.StatusOK, resp.StatusCode)
+				require.Contains(t, strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+
+				rawBytes, err := io.ReadAll(resp.Body)
+				require.NoError(t, err)
+				rawBody := string(rawBytes)
+				require.True(t, strings.HasPrefix(rawBody, ":"), "expected SSE heartbeat prefix; body=%q", rawBody)
+				require.NotContains(t, rawBody, "\n{", "raw JSON must never leak onto committed SSE stream; body=%q", rawBody)
+				if tc.localRefusal {
+					require.Empty(t, upstream.callIDs(), "local refusal must not call upstream")
+				} else {
+					require.Equal(t, []int64{9501}, upstream.callIDs(), "refusal and non-retryable 400 must not fail over to account 2")
+				}
+
+				frames := parseStrictSSEStream(t, rawBody)
+				require.Equal(t, 1, len(frames), "expected exactly one response.failed terminal frame; body=%q", rawBody)
+				require.Equal(t, "response.failed", frames[0].Event)
+				require.Equal(t, "failed", gjson.Get(frames[0].Data[0], "response.status").String())
+				require.Equal(t, tc.wantCode, gjson.Get(frames[0].Data[0], "response.error.code").String())
+				require.Contains(t, gjson.Get(frames[0].Data[0], "response.error.message").String(), tc.wantSubstr)
+			})
+		}
+	}
+}
+
+func TestOpenAISSEE2E_ChatKeepaliveFailoverExhaustedWithPassthroughRulePreservesRateLimitExceeded(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	protocols := []struct {
+		name  string
+		major int
+	}{
+		{name: "HTTP1", major: 1},
+		{name: "HTTP2", major: 2},
+	}
+
+	respCode := http.StatusTooManyRequests
+	ptRule := &model.ErrorPassthroughRule{
+		ID:              91,
+		Name:            "openai-429-passthrough",
+		Enabled:         true,
+		Priority:        1,
+		ErrorCodes:      []int{http.StatusTooManyRequests},
+		MatchMode:       model.MatchModeAny,
+		Platforms:       []string{model.PlatformOpenAI},
+		PassthroughCode: false,
+		ResponseCode:    &respCode,
+		PassthroughBody: true,
+	}
+
+	for _, proto := range protocols {
+		t.Run(proto.name, func(t *testing.T) {
+			t.Parallel()
+
+			accounts := []service.Account{
+				{
+					ID: 1, Name: "e2e-chat-pt-acc1", Platform: service.PlatformOpenAI,
+					Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
+					Concurrency: 1, Priority: 0,
+					Credentials: map[string]any{
+						"api_key":               "sk-pt-1",
+						"base_url":              "https://api.example.test/v1",
+						"pool_mode":             true,
+						"pool_mode_retry_count": -1,
+					},
+				},
+				{
+					ID: 2, Name: "e2e-chat-pt-acc2", Platform: service.PlatformOpenAI,
+					Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
+					Concurrency: 1, Priority: 1,
+					Credentials: map[string]any{
+						"api_key":               "sk-pt-2",
+						"base_url":              "https://api.example.test/v1",
+						"pool_mode":             true,
+						"pool_mode_retry_count": -1,
+					},
+				},
+			}
+
+			upstream := &sseE2EUpstream{
+				fn: func(_ *http.Request, _ int64) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusTooManyRequests,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body: io.NopCloser(strings.NewReader(
+							`{"error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"Passthrough rule 429 rate limit exceeded"}}`,
+						)),
+					}, nil
+				},
+			}
+
+			ptService := service.NewErrorPassthroughService(&errorPassthroughRepoStub{
+				rules: []*model.ErrorPassthroughRule{ptRule},
+			}, nil)
+			srv, client := newCrossProtocolSSEE2EFixtureWithPassthrough(
+				t, service.PlatformOpenAI, accounts, 1, upstream, proto.major, true, ptService,
+			)
+			req, err := http.NewRequest(
+				http.MethodPost,
+				srv.URL+"/v1/chat/completions",
+				strings.NewReader(`{"model":"gpt-5.4","stream":true,"messages":[{"role":"user","content":"hello"}]}`),
+			)
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("User-Agent", "codex_cli_rs/0.1")
+
+			resp, err := client.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+
+			require.Equal(t, proto.major, resp.ProtoMajor)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Contains(t, strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+
+			rawBytes, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			rawBody := string(rawBytes)
+			require.True(t, strings.HasPrefix(rawBody, ":"), "expected keepalive prefix; body=%q", rawBody)
+			require.Equal(t, []int64{1, 2}, upstream.callIDs())
+
+			frames := parseStrictSSEStream(t, rawBody)
+			errFrames := 0
+			doneCount := 0
+			sawRateLimitCode := false
+			for _, fr := range frames {
+				for _, d := range fr.Data {
+					if d == "[DONE]" {
+						doneCount++
+						continue
+					}
+					if gjson.Valid(d) && gjson.Get(d, "error").Exists() {
+						errFrames++
+						if gjson.Get(d, "error.code").String() == "rate_limit_exceeded" {
+							sawRateLimitCode = true
+						}
+					}
+				}
+			}
+			require.Equal(t, 1, errFrames, "expected single Chat SSE error frame; body=%q", rawBody)
+			require.True(t, sawRateLimitCode, "expected preserved error.code=rate_limit_exceeded through passthrough rule; body=%q", rawBody)
+			require.Contains(t, rawBody, "Passthrough rule 429 rate limit exceeded")
+			require.Equal(t, 1, doneCount, "expected exactly one [DONE]; body=%q", rawBody)
+			require.Equal(t, []string{"[DONE]"}, frames[len(frames)-1].Data)
+		})
 	}
 }
