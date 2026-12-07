@@ -326,6 +326,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		return
 	}
 	if apiKey.Group != nil && apiKey.Group.ClaudeCodeOnly && middleware.HasForcePlatform(c) {
+		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
 		googleError(c, http.StatusForbidden, service.ErrClaudeCodeOnly.Error())
 		return
 	}

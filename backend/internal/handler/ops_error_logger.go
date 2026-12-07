@@ -1138,7 +1138,7 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 		}
 
 		// Skip logging if a passthrough rule with skip_monitoring=true matched.
-		if shouldSkipFinalOpsFailure(c) {
+		if !isMarkedOpsClaudeCodePolicyDenial(c, parsed.Message) && shouldSkipFinalOpsFailure(c) {
 			return
 		}
 
@@ -1260,7 +1260,7 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 				entry.UpstreamStatusCode = &finalStatus
 			}
 		}
-		suppressOpsUpstreamAttributionForLocalModelConfiguration(c, entry)
+		suppressOpsUpstreamAttributionForLocalFailure(c, entry)
 
 		if apiKey != nil {
 			entry.APIKeyID = &apiKey.ID
@@ -1444,7 +1444,8 @@ func opsStreamErrorsAllRequestScoped(streamErrs []service.OpsStreamError) bool {
 
 func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus int, streamErr service.OpsStreamError) {
 	// 命中 skip_monitoring=true 透传规则的请求跳过落库，与其它分支一致。
-	if streamErr.SkipMonitoring || (streamErr.Turn == 0 && !streamErr.RequestScoped && shouldSkipFinalOpsFailure(c)) {
+	if streamErr.SkipMonitoring || (streamErr.Turn == 0 && !streamErr.RequestScoped &&
+		!isMarkedOpsClaudeCodePolicyDenial(c, streamErr.Message) && shouldSkipFinalOpsFailure(c)) {
 		return
 	}
 
@@ -1569,6 +1570,9 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 	}
 	if streamErr.Turn > 0 && !streamErr.RequestScoped {
 		applyOpsStreamErrorSnapshot(entry, streamErr)
+	}
+	if isMarkedOpsClaudeCodePolicyDenial(c, streamErr.Message) {
+		suppressOpsUpstreamAttributionForLocalFailure(c, entry)
 	}
 
 	if apiKey != nil {
@@ -1752,8 +1756,13 @@ func applyOpsUpstreamErrorEvents(entry *service.OpsInsertErrorLogInput, events [
 	}
 }
 
-func suppressOpsUpstreamAttributionForLocalModelConfiguration(c *gin.Context, entry *service.OpsInsertErrorLogInput) {
-	if entry == nil || !service.HasOpsClientBusinessLimited(c) || service.OpsClientBusinessLimitedReason(c) != service.OpsClientBusinessLimitedReasonLocalModelConfiguration {
+func suppressOpsUpstreamAttributionForLocalFailure(c *gin.Context, entry *service.OpsInsertErrorLogInput) {
+	if entry == nil || !service.HasOpsClientBusinessLimited(c) {
+		return
+	}
+	if isMarkedOpsClaudeCodePolicyDenial(c, entry.ErrorMessage) {
+		entry.Severity = "P3"
+	} else if service.OpsClientBusinessLimitedReason(c) != service.OpsClientBusinessLimitedReasonLocalModelConfiguration {
 		return
 	}
 	entry.AccountID = nil
@@ -2222,6 +2231,9 @@ func classifyOpsSeverity(errType string, status int) string {
 
 func classifyOpsErrorLog(c *gin.Context, errType, message, code string, status int) (phase string, isBusinessLimited bool, errorOwner string, errorSource string) {
 	phase = classifyOpsPhase(errType, message, code)
+	if isMarkedOpsClaudeCodePolicyDenial(c, message) {
+		return "request", true, "client", "client_request"
+	}
 	if service.IsOpsRequestScopedError(c) {
 		// 失败由请求内容决定：只按错误类型分类，上游错误上下文不参与归因。
 		isBusinessLimited = classifyOpsIsBusinessLimited(errType, phase, code, status, message)
@@ -2233,7 +2245,7 @@ func classifyOpsErrorLog(c *gin.Context, errType, message, code string, status i
 	// 分组模型白名单的入口拒绝发生在调度之前（本地面请求策略，业务限流原因与
 	// 账号模型映射复用 local_model_configuration）：保持 classifyOpsPhase 的
 	// 自然分类（not_found/invalid_request → request，owner=client），不落到
-	// routing；上游归因仍由 suppressOpsUpstreamAttributionForLocalModelConfiguration 清空。
+	// routing；本地模型配置拒绝仍清除上游归因。
 	ingressModelNotAllowed := false
 	if reason, rejected := middleware2.GetIngressRejectReason(c); rejected && reason == middleware2.IngressRejectModelNotAllowed {
 		ingressModelNotAllowed = true
@@ -2315,6 +2327,7 @@ func isOpsLocalBusinessLimitError(code string, msg string) bool {
 		return true
 	}
 	return strings.Contains(msg, "api key in query parameter is deprecated") ||
+		isOpsClaudeCodePolicyMessage(msg) ||
 		strings.Contains(msg, "query parameter api_key is deprecated") ||
 		strings.Contains(msg, "no active subscription found for this group") ||
 		strings.Contains(msg, "subscription is invalid or expired") ||
@@ -2344,6 +2357,17 @@ func isOpsLocalBusinessLimitError(code string, msg string) bool {
 		(strings.Contains(msg, "openai service_tier=") && strings.Contains(msg, " is not allowed for model")) ||
 		strings.Contains(msg, "this account only allows codex official clients") ||
 		strings.Contains(msg, "openai wsv1 is temporarily unsupported")
+}
+
+func isOpsClaudeCodePolicyMessage(message string) bool {
+	return strings.Contains(message, strings.ToLower(claudeCodeProbeLimitMessage)) ||
+		strings.Contains(message, strings.ToLower(service.ErrClaudeCodeOnly.Error()))
+}
+
+func isMarkedOpsClaudeCodePolicyDenial(c *gin.Context, message string) bool {
+	return service.HasOpsClientBusinessLimited(c) &&
+		service.OpsClientBusinessLimitedReason(c) == service.OpsClientBusinessLimitedReasonLocalPolicyDenied &&
+		isOpsClaudeCodePolicyMessage(strings.ToLower(message))
 }
 
 func hasOpsUpstreamErrorContext(c *gin.Context) bool {

@@ -19,6 +19,7 @@ import (
 )
 
 const claudeCodeProbeWindow = time.Minute
+const claudeCodeProbeLimitMessage = "Claude Code auxiliary request limit exceeded"
 
 type claudeCodeProbeBucket struct {
 	id          int64
@@ -92,15 +93,17 @@ func (h *GatewayHandler) applyClaudeCodePolicy(c *gin.Context, apiKey *service.A
 	switch validation {
 	case service.ClaudeCodeFull:
 		identity := service.ParseMetadataUserID(metadataUserID)
-		ctx := service.WithClaudeCodePolicyAdmission(c.Request.Context(), group.ID, validation, identity.SessionID)
-		c.Request = c.Request.WithContext(ctx)
-		return claudeCodePolicySessionKey(apiKey.ID, identity.SessionID), true
+		if identity != nil {
+			ctx := service.WithClaudeCodePolicyAdmission(c.Request.Context(), group.ID, validation, identity.SessionID)
+			c.Request = c.Request.WithContext(ctx)
+			return claudeCodePolicySessionKey(apiKey.ID, identity.SessionID), true
+		}
 	case service.ClaudeCodeCountTokens, service.ClaudeCodeOneTokenProbe, service.ClaudeCodeHaikuProbe:
 		allowed, retryAfter := h.claudeCodeProbeLimiter.allow(apiKey.ID, userID, validation == service.ClaudeCodeCountTokens)
 		logClaudeCodePolicyBypass(c, apiKey.ID, userID, group.ID, validation, allowed)
 		if !allowed {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
-			h.errorResponse(c, http.StatusTooManyRequests, "rate_limit_error", "Claude Code auxiliary request limit exceeded")
+			h.writeClaudeCodePolicyError(c, http.StatusTooManyRequests, "rate_limit_error", claudeCodeProbeLimitMessage)
 			return "", false
 		}
 		ctx := service.WithClaudeCodePolicyAdmission(c.Request.Context(), group.ID, validation, "")
@@ -113,7 +116,7 @@ func (h *GatewayHandler) applyClaudeCodePolicy(c *gin.Context, apiKey *service.A
 	// Preserve the configured fallback for a new non-Claude-Code session.
 	// A request claiming an established session with degraded evidence is rejected.
 	_, forcedPlatform := middleware.GetForcePlatformFromContext(c)
-	if group.FallbackGroupID != nil && !forcedPlatform {
+	if validation != service.ClaudeCodeFull && group.FallbackGroupID != nil && !forcedPlatform {
 		identity := service.ParseMetadataUserID(metadataUserID)
 		if identity == nil {
 			return "", true
@@ -124,8 +127,13 @@ func (h *GatewayHandler) applyClaudeCodePolicy(c *gin.Context, apiKey *service.A
 			return "", true
 		}
 	}
-	h.errorResponse(c, http.StatusForbidden, "permission_error", service.ErrClaudeCodeOnly.Error())
+	h.writeClaudeCodePolicyError(c, http.StatusForbidden, "permission_error", service.ErrClaudeCodeOnly.Error())
 	return "", false
+}
+
+func (h *GatewayHandler) writeClaudeCodePolicyError(c *gin.Context, status int, errType, message string) {
+	service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
+	h.handleStreamingAwareError(c, status, errType, message, false)
 }
 
 func claudeCodePolicySessionKey(apiKeyID int64, sessionID string) string {

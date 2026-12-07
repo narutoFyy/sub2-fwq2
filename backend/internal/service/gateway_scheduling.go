@@ -978,7 +978,20 @@ func (s *GatewayService) checkClaudeCodeRestriction(ctx context.Context, groupID
 
 	// An explicitly selected platform still honors policy for the authenticated group.
 	if forcePlatform, hasForcePlatform := ctx.Value(ctxkey.ForcePlatform).(string); hasForcePlatform && forcePlatform != "" {
-		if group := s.groupFromContext(ctx, *groupID); group != nil && group.ClaudeCodeOnly {
+		var group *Group
+		if s.groupRepo != nil {
+			var err error
+			group, err = s.resolveGroupByID(ctx, *groupID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if group == nil {
+				return nil, nil, ErrGroupNotFound
+			}
+		} else {
+			group = s.groupFromContext(ctx, *groupID)
+		}
+		if group != nil && group.ClaudeCodeOnly {
 			if !claudeCodePolicyAllows(ctx, group) {
 				return nil, nil, ErrClaudeCodeOnly
 			}

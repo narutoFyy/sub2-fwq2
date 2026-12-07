@@ -1065,18 +1065,38 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 							h.handleStreamingAwareError(c, status, code, message, streamStarted)
 							return
 						}
-						// 兜底重试按"直接请求兜底分组"处理：清除强制平台，允许按分组平台调度
-						ctx := context.WithValue(c.Request.Context(), ctxkey.ForcePlatform, "")
-						c.Request = c.Request.WithContext(ctx)
-						currentAPIKey = fallbackAPIKey
-						currentSubscription = nil
-						fallbackUsed = true
-						retryWithFallback = true
 						// 原分组账号已确定性失败（prompt too long），先释放其会话注册再走兜底分组
 						for _, acc := range sessionSlotAccounts {
 							h.gatewayService.ReleaseAccountSession(context.WithoutCancel(c.Request.Context()), acc, sessionKey)
 						}
 						sessionSlotAccounts = make(map[int64]*service.Account)
+						attemptedAccountIDs = nil
+
+						// Recompute admission and affinity for the destination group.
+						ctx := context.WithValue(c.Request.Context(), ctxkey.ForcePlatform, "")
+						ctx = context.WithValue(ctx, ctxkey.Group, fallbackGroup)
+						ctx = service.WithClaudeCodePolicyAdmission(ctx, fallbackGroup.ID, service.ClaudeCodeInvalid, "")
+						c.Request = c.Request.WithContext(ctx)
+						c.Set(string(middleware2.ContextKeyForcePlatform), "")
+						c.Set(string(middleware2.ContextKeyAPIKey), fallbackAPIKey)
+						sessionKey, allowed = h.applyClaudeCodePolicy(c, fallbackAPIKey, subject.UserID, validation, parsedReq.MetadataUserID)
+						if !allowed {
+							return
+						}
+						parsedReq.GroupID = fallbackAPIKey.GroupID
+						if !fallbackGroup.ClaudeCodeOnly {
+							sessionKey = h.gatewayService.GenerateSessionHash(parsedReq)
+						}
+						sessionBoundAccountID, _ = h.gatewayService.GetCachedSessionAccountID(c.Request.Context(), fallbackAPIKey.GroupID, sessionKey)
+						hasBoundSession = sessionKey != "" && sessionBoundAccountID > 0
+						ctx = service.WithPrefetchedStickySession(c.Request.Context(), sessionBoundAccountID, fallbackGroup.ID, h.metadataBridgeEnabled())
+						ctx = h.gatewayService.WithSingleAntigravityAccountGroupProbe(ctx, fallbackAPIKey.GroupID)
+						c.Request = c.Request.WithContext(ctx)
+						currentAPIKey = fallbackAPIKey
+						currentSubscription = nil
+						platform = fallbackGroup.Platform
+						fallbackUsed = true
+						retryWithFallback = true
 						break
 					}
 					_ = h.antigravityGatewayService.WriteMappedClaudeError(c, account, promptTooLongErr.StatusCode, promptTooLongErr.RequestID, promptTooLongErr.Body)

@@ -3514,6 +3514,28 @@ func TestGatewayService_ClaudeCodePolicyRejectsRecognitionFlag(t *testing.T) {
 	}
 }
 
+func TestGatewayService_ClaudeCodePolicyForcedPlatformResolvesGroup(t *testing.T) {
+	group := &Group{ID: 20, Platform: PlatformAnthropic, Status: StatusActive, Hydrated: true, ClaudeCodeOnly: true}
+	repo := &mockGroupRepoForGateway{groups: map[int64]*Group{group.ID: group}}
+	svc := &GatewayService{groupRepo: repo}
+	ctx := context.WithValue(context.Background(), ctxkey.ForcePlatform, PlatformAntigravity)
+
+	_, err := svc.SelectAccountForModelWithExclusions(ctx, &group.ID, "", "claude-sonnet-4-5", nil)
+	require.ErrorIs(t, err, ErrClaudeCodeOnly)
+	_, err = svc.SelectAccountWithLoadAwareness(ctx, &group.ID, "", "claude-sonnet-4-5", nil, "", 0)
+	require.ErrorIs(t, err, ErrClaudeCodeOnly)
+
+	admitted := WithClaudeCodePolicyAdmission(ctx, group.ID, ClaudeCodeFull, "session")
+	resolved, id, err := svc.checkClaudeCodeRestriction(admitted, &group.ID)
+	require.NoError(t, err)
+	require.Same(t, group, resolved)
+	require.Equal(t, &group.ID, id)
+
+	missingID := int64(21)
+	_, _, err = svc.checkClaudeCodeRestriction(ctx, &missingID)
+	require.ErrorIs(t, err, ErrGroupNotFound)
+}
+
 func TestGatewayService_ResolveGatewayGroup_DetectsFallbackCycle(t *testing.T) {
 	ctx := context.Background()
 	groupID := int64(10)

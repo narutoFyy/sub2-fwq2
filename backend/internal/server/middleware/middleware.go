@@ -46,8 +46,8 @@ func ForcePlatform(platform string) gin.HandlerFunc {
 
 // HasForcePlatform 检查是否有强制平台（用于 Handler 跳过分组检查）
 func HasForcePlatform(c *gin.Context) bool {
-	_, exists := c.Get(string(ContextKeyForcePlatform))
-	return exists
+	_, ok := GetForcePlatformFromContext(c)
+	return ok
 }
 
 // GetForcePlatformFromContext 从 gin.Context 获取强制平台
@@ -57,7 +57,7 @@ func GetForcePlatformFromContext(c *gin.Context) (string, bool) {
 		return "", false
 	}
 	platform, ok := value.(string)
-	return platform, ok
+	return platform, ok && platform != ""
 }
 
 // ErrorResponse 标准错误响应结构
