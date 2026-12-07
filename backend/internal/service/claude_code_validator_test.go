@@ -20,11 +20,13 @@ func TestClaudeCodeValidator_ProbeBypass(t *testing.T) {
 	req.Header.Set("User-Agent", "claude-cli/1.2.3 (darwin; arm64)")
 	req = req.WithContext(context.WithValue(req.Context(), ctxkey.IsMaxTokensOneHaikuRequest, true))
 
-	ok := validator.Validate(req, map[string]any{
+	body := map[string]any{
 		"model":      "claude-haiku-4-5",
 		"max_tokens": 1,
-	})
-	require.True(t, ok)
+	}
+	require.Equal(t, ClaudeCodeHaikuProbe, validator.Classify(req, body))
+	body["max_tokens"] = 64
+	require.Equal(t, ClaudeCodeInvalid, validator.Classify(req, body))
 }
 
 func TestClaudeCodeValidator_ProbeBypassRequiresUA(t *testing.T) {

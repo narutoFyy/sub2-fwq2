@@ -815,6 +815,8 @@ export ANTHROPIC_BASE_URL="http://localhost:8080/antigravity"
 export ANTHROPIC_AUTH_TOKEN="sk-xxx"
 ```
 
+Anthropic 分组的 `claude_code_only` 策略、辅助请求限频和会话行为见 [Claude Code 分组准入](docs/CLAUDE_CODE_ONLY.md)。
+
 ### 混合调度模式
 
 Antigravity 账户支持可选的**混合调度**功能。开启后，通用端点 `/v1/messages` 和 `/v1beta/` 也会调度该账户。

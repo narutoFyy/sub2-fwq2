@@ -1234,11 +1234,11 @@ export default {
       },
       claudeCode: {
         title: 'Claude Code Client Restriction',
-        tooltip: 'When enabled, this group only allows official Claude Code clients. Non-Claude Code requests will be rejected or fallback to the specified group.',
+        tooltip: 'Controls incoming traffic using Claude Code request checks. Auxiliary requests are audited and rate-limited. Inference that passes all checks can establish account affinity. The upstream provider evaluates suspension risk independently.',
         enabled: 'Claude Code Only',
         disabled: 'Allow All Clients',
         fallbackGroup: 'Fallback Group',
-        fallbackHint: 'Non-Claude Code requests will use this group. Leave empty to reject directly.',
+        fallbackHint: 'New non-Claude Code sessions can use this group. Requests that fail validation on a bound session are rejected.',
         noFallback: 'No Fallback (Reject)'
       },
       openaiMessages: {

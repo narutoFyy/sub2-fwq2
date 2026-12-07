@@ -1232,11 +1232,11 @@ export default {
       claudeCode: {
         title: 'Claude Code 客户端限制',
         tooltip:
-          '启用后，此分组仅允许 Claude Code 官方客户端访问。非 Claude Code 请求将被拒绝或降级到指定分组。',
+          '按 Claude Code 请求特征执行入口准入和降噪。辅助请求受审计和限频，完整校验的推理请求可建立会话粘性。上游独立判定封禁风险。',
         enabled: '仅限 Claude Code',
         disabled: '允许所有客户端',
         fallbackGroup: '降级分组',
-        fallbackHint: '非 Claude Code 请求将使用此分组，留空则直接拒绝',
+        fallbackHint: '新会话的非 Claude Code 请求可使用此分组，已绑定会话校验失败时直接拒绝。',
         noFallback: '不降级（直接拒绝）'
       },
       openaiMessages: {

@@ -69,91 +69,107 @@ func NewClaudeCodeValidator() *ClaudeCodeValidator {
 	return &ClaudeCodeValidator{}
 }
 
-// Validate 验证请求是否来自 Claude Code CLI
-// 采用与 claude-relay-service 完全一致的验证策略：
-//
-//	Step 1: User-Agent 检查 (必需) - 必须是 claude-cli/x.x.x
-//	Step 2: 对于非 messages 路径和 /messages/count_tokens，只要 UA 匹配就通过
-//	Step 3: 检查 max_tokens=1 + haiku 探测请求绕过（UA 已验证）
-//	Step 4: 对于 messages 路径，进行严格验证：
-//	        - System prompt 相似度检查
-//	        - X-App header 检查
-//	        - anthropic-beta header 检查
-//	        - anthropic-version header 检查
-//	        - metadata.user_id 格式验证
+type ClaudeCodeValidation string
+
+const (
+	ClaudeCodeInvalid       ClaudeCodeValidation = ""
+	ClaudeCodeFull          ClaudeCodeValidation = "full"
+	ClaudeCodeCountTokens   ClaudeCodeValidation = "count_tokens"
+	ClaudeCodeOneTokenProbe ClaudeCodeValidation = "max_tokens_one"
+	ClaudeCodeHaikuProbe    ClaudeCodeValidation = "max_tokens_one_haiku_context"
+	ClaudeCodeUserAgentOnly ClaudeCodeValidation = "user_agent_only"
+)
+
+type claudeCodePolicyAdmissionKey struct{}
+
+type claudeCodePolicyAdmission struct {
+	groupID    int64
+	validation ClaudeCodeValidation
+	sessionID  string
+}
+
+// WithClaudeCodePolicyAdmission records the handler's policy decision for the
+// selected group after applying its probe limit. Client-recognition flags are
+// also consumed by compatibility code and carry no admission authority.
+func WithClaudeCodePolicyAdmission(ctx context.Context, groupID int64, validation ClaudeCodeValidation, sessionID string) context.Context {
+	return context.WithValue(ctx, claudeCodePolicyAdmissionKey{}, claudeCodePolicyAdmission{
+		groupID: groupID, validation: validation, sessionID: sessionID,
+	})
+}
+
+func claudeCodePolicyValidation(ctx context.Context, group *Group) ClaudeCodeValidation {
+	admission, _ := ctx.Value(claudeCodePolicyAdmissionKey{}).(claudeCodePolicyAdmission)
+	if admission.groupID == group.ID {
+		return admission.validation
+	}
+	return ClaudeCodeInvalid
+}
+
+func claudeCodePolicyAllows(ctx context.Context, group *Group) bool {
+	switch claudeCodePolicyValidation(ctx, group) {
+	case ClaudeCodeFull, ClaudeCodeCountTokens, ClaudeCodeOneTokenProbe, ClaudeCodeHaikuProbe:
+		return true
+	default:
+		return false
+	}
+}
+
+func claudeCodeStickyAllowed(ctx context.Context, group *Group) bool {
+	return group == nil || !group.ClaudeCodeOnly || claudeCodePolicyValidation(ctx, group) == ClaudeCodeFull
+}
+
+func claudeCodeSessionSlotID(ctx context.Context, stickyKey string) string {
+	admission, _ := ctx.Value(claudeCodePolicyAdmissionKey{}).(claudeCodePolicyAdmission)
+	// Reuse the existing account session slot across upgrades while creating
+	// a qualified binding in the new sticky cache namespace.
+	if stickyKey != "" && admission.validation == ClaudeCodeFull && admission.sessionID != "" {
+		return admission.sessionID
+	}
+	return stickyKey
+}
+
+// Validate reports client recognition for callers that do not enforce group policy.
 func (v *ClaudeCodeValidator) Validate(r *http.Request, body map[string]any) bool {
-	// Step 1: User-Agent 检查
-	ua := r.Header.Get("User-Agent")
-	if !claudeCodeUAPattern.MatchString(ua) {
-		return false
+	return v.Classify(r, body) != ClaudeCodeInvalid
+}
+
+// Classify records the evidence behind recognition. The gateway uses the result
+// to apply the Claude Code group policy before choosing an upstream account.
+func (v *ClaudeCodeValidator) Classify(r *http.Request, body map[string]any) ClaudeCodeValidation {
+	if !v.ValidateUserAgent(r.UserAgent()) {
+		return ClaudeCodeInvalid
 	}
 
-	// Step 2: 非 messages 路径只要 UA 匹配就通过
 	path := r.URL.Path
-	if !strings.Contains(path, "messages") {
-		return true
-	}
-
-	// count_tokens 是 Claude Code 官方辅助请求，通常不携带完整 messages system prompt。
 	if isMessagesCountTokensPath(path) {
-		return true
+		return ClaudeCodeCountTokens
+	}
+	if !strings.HasSuffix(path, "/messages") {
+		return ClaudeCodeUserAgentOnly
 	}
 
-	// Step 3: 检查 max_tokens=1 + haiku 探测请求绕过
-	// 这类请求用于 Claude Code 验证 API 连通性，不携带 system prompt
-	if isMaxTokensOneHaiku, ok := IsMaxTokensOneHaikuRequestFromContext(r.Context()); ok && isMaxTokensOneHaiku {
-		return true // 绕过 system prompt 检查，UA 已在 Step 1 验证
-	}
-	// 探测请求并不总是打到 haiku：CLI 切换模型、刷新上下文用量时会向当前模型发
-	// max_tokens=1 的轻量请求，同样不携带 system。UA 已过 Step 1，且 1 个输出 token
-	// 对滥用者没有价值，故按请求体放行，不再限定模型名。
+	// The legacy marker is diagnostic. The parsed request must qualify on its own.
 	if isMaxTokensOneBody(body) {
-		return true
+		if isHaikuProbe, _ := IsMaxTokensOneHaikuRequestFromContext(r.Context()); isHaikuProbe {
+			return ClaudeCodeHaikuProbe
+		}
+		return ClaudeCodeOneTokenProbe
 	}
 
-	// Step 4: messages 路径，进行严格验证
+	if v.validateInference(r, body) {
+		return ClaudeCodeFull
+	}
+	return ClaudeCodeInvalid
+}
 
-	// 4.1 检查 system prompt 相似度
-	if !v.hasClaudeCodeSystemPrompt(body) {
+func (v *ClaudeCodeValidator) validateInference(r *http.Request, body map[string]any) bool {
+	if r.Header.Get("X-App") == "" || r.Header.Get("anthropic-beta") == "" ||
+		r.Header.Get("anthropic-version") == "" || !v.hasClaudeCodeSystemPrompt(body) {
 		return false
 	}
-
-	// 4.2 检查必需的 headers（值不为空即可）
-	xApp := r.Header.Get("X-App")
-	if xApp == "" {
-		return false
-	}
-
-	anthropicBeta := r.Header.Get("anthropic-beta")
-	if anthropicBeta == "" {
-		return false
-	}
-
-	anthropicVersion := r.Header.Get("anthropic-version")
-	if anthropicVersion == "" {
-		return false
-	}
-
-	// 4.3 验证 metadata.user_id
-	if body == nil {
-		return false
-	}
-
-	metadata, ok := body["metadata"].(map[string]any)
-	if !ok {
-		return false
-	}
-
-	userID, ok := metadata["user_id"].(string)
-	if !ok || userID == "" {
-		return false
-	}
-
-	if ParseMetadataUserID(userID) == nil {
-		return false
-	}
-
-	return true
+	metadata, _ := body["metadata"].(map[string]any)
+	userID, _ := metadata["user_id"].(string)
+	return ParseMetadataUserID(userID) != nil
 }
 
 func isMessagesCountTokensPath(path string) bool {

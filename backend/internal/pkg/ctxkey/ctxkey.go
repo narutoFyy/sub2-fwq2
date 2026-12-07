@@ -41,7 +41,7 @@ const (
 	// AccountSwitchCount 表示请求过程中发生的账号切换次数
 	AccountSwitchCount Key = "ctx_account_switch_count"
 
-	// IsClaudeCodeClient 标识当前请求是否来自 Claude Code 客户端
+	// IsClaudeCodeClient 标识兼容层的客户端识别结果。分组准入另行校验。
 	IsClaudeCodeClient Key = "ctx_is_claude_code_client"
 
 	// ThinkingEnabled 标识当前请求是否开启 thinking（用于 Antigravity 最终模型名推导与模型维度限流）
@@ -64,7 +64,7 @@ const (
 	UserID Key = "ctx_user_id"
 
 	// IsMaxTokensOneHaikuRequest 标识当前请求是否为 max_tokens=1 + haiku 模型的探测请求
-	// 用于 ClaudeCodeOnly 验证绕过（绕过 system prompt 检查，但仍需验证 User-Agent）
+	// 作为探测审计原因使用。准入仍要求请求体和 UA 符合探测规则。
 	IsMaxTokensOneHaikuRequest Key = "ctx_is_max_tokens_one_haiku"
 
 	// SingleAccountRetry 标识当前请求处于单账号 503 退避重试模式。

@@ -32,21 +32,24 @@ func (s *GatewayService) SelectAccountForModel(ctx context.Context, groupID *int
 
 // SelectAccountForModelWithExclusions selects an account supporting the requested model while excluding specified accounts.
 func (s *GatewayService) SelectAccountForModelWithExclusions(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}) (*Account, error) {
+	group, groupID, err := s.checkClaudeCodeRestriction(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	ctx = s.withGroupContext(ctx, group)
+	if !claudeCodeStickyAllowed(ctx, group) {
+		sessionHash = ""
+	}
+
 	// 优先检查 context 中的强制平台（/antigravity 路由）
 	var platform string
 	forcePlatform, hasForcePlatform := ctx.Value(ctxkey.ForcePlatform).(string)
 	if hasForcePlatform && forcePlatform != "" {
 		platform = forcePlatform
 	} else if groupID != nil {
-		group, resolvedGroupID, err := s.resolveGatewayGroup(ctx, groupID)
-		if err != nil {
-			return nil, err
-		}
 		if group == nil {
 			return nil, ErrGroupNotFound
 		}
-		groupID = resolvedGroupID
-		ctx = s.withGroupContext(ctx, group)
 		platform = group.Platform
 		if group.Platform == PlatformComposite {
 			decision, ok, err := s.resolveCompositeRouteDecision(ctx, group, requestedModel, CompositeRouteEndpointAny)
@@ -119,6 +122,9 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 	ctx = s.withGroupContext(ctx, group)
 	ctx = s.withGatewayProfitControlGate(ctx, groupID)
 	strictPriority := s.settingService.groupPrioritySchedulingEnabled(ctx, groupID)
+	if !claudeCodeStickyAllowed(ctx, group) {
+		sessionHash = ""
+	}
 
 	// Claude Code 限制可能已将 groupID 解析为 fallback group，
 	// 渠道限制预检查必须使用解析后的分组。
@@ -131,13 +137,15 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 
 	var stickyAccountID int64
 	var stickySource string
-	if prefetch := prefetchedStickyAccountIDFromContext(ctx, groupID); prefetch > 0 {
-		stickyAccountID = prefetch
-		stickySource = "prefetch"
-	} else if sessionHash != "" && s.cache != nil {
-		if accountID, err := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), sessionHash); err == nil {
-			stickyAccountID = accountID
-			stickySource = "cache"
+	if sessionHash != "" {
+		if prefetch := prefetchedStickyAccountIDFromContext(ctx, groupID); prefetch > 0 {
+			stickyAccountID = prefetch
+			stickySource = "prefetch"
+		} else if s.cache != nil {
+			if accountID, err := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), sessionHash); err == nil {
+				stickyAccountID = accountID
+				stickySource = "cache"
+			}
 		}
 	}
 
@@ -948,7 +956,7 @@ func (s *GatewayService) resolveGatewayGroup(ctx context.Context, groupID *int64
 			return nil, nil, err
 		}
 
-		if !group.ClaudeCodeOnly || IsClaudeCodeClient(ctx) {
+		if !group.ClaudeCodeOnly || claudeCodePolicyAllows(ctx, group) {
 			return group, &currentID, nil
 		}
 
@@ -968,8 +976,14 @@ func (s *GatewayService) checkClaudeCodeRestriction(ctx context.Context, groupID
 		return nil, groupID, nil
 	}
 
-	// 强制平台模式不检查 Claude Code 限制
+	// An explicitly selected platform still honors policy for the authenticated group.
 	if forcePlatform, hasForcePlatform := ctx.Value(ctxkey.ForcePlatform).(string); hasForcePlatform && forcePlatform != "" {
+		if group := s.groupFromContext(ctx, *groupID); group != nil && group.ClaudeCodeOnly {
+			if !claudeCodePolicyAllows(ctx, group) {
+				return nil, nil, ErrClaudeCodeOnly
+			}
+			return group, groupID, nil
+		}
 		return nil, groupID, nil
 	}
 
@@ -1504,7 +1518,7 @@ func (s *GatewayService) checkAndRegisterSession(ctx context.Context, account *A
 
 	idleTimeout := time.Duration(account.GetSessionIdleTimeoutMinutes()) * time.Minute
 
-	allowed, err := s.sessionLimitCache.RegisterSession(ctx, account.ID, sessionID, maxSessions, idleTimeout)
+	allowed, err := s.sessionLimitCache.RegisterSession(ctx, account.ID, claudeCodeSessionSlotID(ctx, sessionID), maxSessions, idleTimeout)
 	if err != nil {
 		// 失败开放：缓存错误时允许通过
 		return true
@@ -1527,7 +1541,7 @@ func (s *GatewayService) ReleaseAccountSession(ctx context.Context, account *Acc
 	if account.GetMaxSessions() <= 0 {
 		return
 	}
-	if err := s.sessionLimitCache.UnregisterSession(ctx, account.ID, sessionID); err != nil {
+	if err := s.sessionLimitCache.UnregisterSession(ctx, account.ID, claudeCodeSessionSlotID(ctx, sessionID)); err != nil {
 		slog.Debug("session_limit.release_failed",
 			"account_id", account.ID,
 			"error", err)

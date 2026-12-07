@@ -325,6 +325,10 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		googleError(c, http.StatusUnauthorized, "Invalid API key")
 		return
 	}
+	if apiKey.Group != nil && apiKey.Group.ClaudeCodeOnly && middleware.HasForcePlatform(c) {
+		googleError(c, http.StatusForbidden, service.ErrClaudeCodeOnly.Error())
+		return
+	}
 	authSubject, ok := middleware.GetAuthSubjectFromContext(c)
 	if !ok {
 		googleError(c, http.StatusInternalServerError, "User context not found")

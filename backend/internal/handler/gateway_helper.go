@@ -42,34 +42,23 @@ func gatewayStreamHasOnlyHeartbeats(c *gin.Context) bool {
 // claudeCodeValidator is a singleton validator for Claude Code client detection
 var claudeCodeValidator = service.NewClaudeCodeValidator()
 
-// SetClaudeCodeClientContext 检查请求是否来自 Claude Code 客户端，并设置到 context 中
-// 返回更新后的 context
-func SetClaudeCodeClientContext(c *gin.Context, body []byte, parsedReq *service.ParsedRequest) {
+// SetClaudeCodeClientContext records client recognition and returns its evidence.
+func SetClaudeCodeClientContext(c *gin.Context, body []byte, parsedReq *service.ParsedRequest) service.ClaudeCodeValidation {
 	if c == nil || c.Request == nil {
-		return
+		return service.ClaudeCodeInvalid
 	}
 	ua := c.GetHeader("User-Agent")
-	// Fast path：非 Claude CLI UA 直接判定 false，避免热路径二次 JSON 反序列化。
-	if !claudeCodeValidator.ValidateUserAgent(ua) {
-		ctx := service.SetClaudeCodeClient(c.Request.Context(), false)
-		c.Request = c.Request.WithContext(ctx)
-		return
-	}
 
-	isClaudeCode := false
-	if !strings.Contains(c.Request.URL.Path, "messages") {
-		// 与 Validate 行为一致：非 messages 路径 UA 命中即可视为 Claude Code 客户端。
-		isClaudeCode = true
-	} else {
-		// 仅在确认为 Claude CLI 且 messages 路径时再做 body 解析。
-		bodyMap := claudeCodeBodyMapFromParsedRequest(parsedReq)
+	var bodyMap map[string]any
+	if claudeCodeValidator.ValidateUserAgent(ua) && strings.HasSuffix(c.Request.URL.Path, "/messages") {
+		bodyMap = claudeCodeBodyMapFromParsedRequest(parsedReq)
 		if bodyMap == nil && len(body) > 0 {
 			_ = json.Unmarshal(body, &bodyMap)
 		}
-		isClaudeCode = claudeCodeValidator.Validate(c.Request, bodyMap)
 	}
+	validation := claudeCodeValidator.Classify(c.Request, bodyMap)
+	isClaudeCode := validation != service.ClaudeCodeInvalid
 
-	// 更新 request context
 	ctx := service.SetClaudeCodeClient(c.Request.Context(), isClaudeCode)
 
 	// 仅在确认为 Claude Code 客户端时提取版本号写入 context
@@ -80,6 +69,7 @@ func SetClaudeCodeClientContext(c *gin.Context, body []byte, parsedReq *service.
 	}
 
 	c.Request = c.Request.WithContext(ctx)
+	return validation
 }
 
 func claudeCodeBodyMapFromParsedRequest(parsedReq *service.ParsedRequest) map[string]any {

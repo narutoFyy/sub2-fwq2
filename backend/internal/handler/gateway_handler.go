@@ -60,6 +60,7 @@ type GatewayHandler struct {
 	maxAccountSwitchesGemini   int
 	cfg                        *config.Config
 	settingService             *service.SettingService
+	claudeCodeProbeLimiter     claudeCodeProbeLimiter
 }
 
 // NewGatewayHandler creates a new GatewayHandler
@@ -200,8 +201,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	}
 
 	// 检查是否为 Claude Code 客户端，设置到 context 中（复用已解析请求，避免二次反序列化）。
-	SetClaudeCodeClientContext(c, body, parsedReq)
+	validation := SetClaudeCodeClientContext(c, body, parsedReq)
 	isClaudeCodeClient := service.IsClaudeCodeClient(c.Request.Context())
+	policySessionKey, allowed := h.applyClaudeCodePolicy(c, apiKey, subject.UserID, validation, parsedReq.MetadataUserID)
+	if !allowed {
+		return
+	}
 
 	// 版本检查：仅对 Claude Code 客户端，拒绝低于最低版本的请求
 	if !h.checkClaudeCodeVersion(c) {
@@ -317,13 +322,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		UserAgent: c.GetHeader("User-Agent"),
 		APIKeyID:  apiKey.ID,
 	}
-	sessionHash := h.gatewayService.GenerateSessionHash(parsedReq)
-
-	// [DEBUG-STICKY] 打印会话 hash 生成结果
-	reqLog.Info("sticky.session_hash_generated",
-		zap.String("session_hash", sessionHash),
-		zap.String("metadata_user_id_raw", parsedReq.MetadataUserID),
-	)
+	sessionHash := policySessionKey
+	if apiKey.Group == nil || !apiKey.Group.ClaudeCodeOnly {
+		sessionHash = h.gatewayService.GenerateSessionHash(parsedReq)
+	}
 
 	// 获取平台：优先使用强制平台（/antigravity 路由），其次使用 composite 解析出的目标平台，否则使用分组平台
 	platform := ""
@@ -676,7 +678,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		}
 		// 客户端可能已断开、请求 ctx 已取消，用独立 ctx 执行释放
 		for _, acc := range sessionSlotAccounts {
-			h.gatewayService.ReleaseAccountSession(context.Background(), acc, sessionKey)
+			h.gatewayService.ReleaseAccountSession(context.WithoutCancel(c.Request.Context()), acc, sessionKey)
 		}
 	}()
 
@@ -831,7 +833,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					return
 				}
 				// 尝试被否决（从未转发），立即释放该账号的会话注册
-				h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
+				h.gatewayService.ReleaseAccountSession(context.WithoutCancel(c.Request.Context()), account, sessionKey)
 				delete(sessionSlotAccounts, account.ID)
 				continue
 			}
@@ -1072,7 +1074,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						retryWithFallback = true
 						// 原分组账号已确定性失败（prompt too long），先释放其会话注册再走兜底分组
 						for _, acc := range sessionSlotAccounts {
-							h.gatewayService.ReleaseAccountSession(context.Background(), acc, sessionKey)
+							h.gatewayService.ReleaseAccountSession(context.WithoutCancel(c.Request.Context()), acc, sessionKey)
 						}
 						sessionSlotAccounts = make(map[int64]*service.Account)
 						break
@@ -1091,7 +1093,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					switch action {
 					case FailoverContinue:
 						// 本次尝试已确定性失败，立即释放该账号的会话注册
-						h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
+						h.gatewayService.ReleaseAccountSession(context.WithoutCancel(c.Request.Context()), account, sessionKey)
 						delete(sessionSlotAccounts, account.ID)
 						continue
 					case FailoverExhausted:
@@ -2219,7 +2221,7 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		return
 	}
 
-	_, ok = middleware2.GetAuthSubjectFromContext(c)
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok {
 		h.errorResponse(c, http.StatusInternalServerError, "api_error", "User context not found")
 		return
@@ -2258,8 +2260,10 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		return
 	}
 	body = parsedReq.Body.Bytes()
-	// count_tokens 走 messages 严格校验时，复用已解析请求，避免二次反序列化。
-	SetClaudeCodeClientContext(c, body, parsedReq)
+	validation := SetClaudeCodeClientContext(c, body, parsedReq)
+	if _, allowed := h.applyClaudeCodePolicy(c, apiKey, subject.UserID, validation, parsedReq.MetadataUserID); !allowed {
+		return
+	}
 	ensureCompositeTargetPlatform(c, apiKey, parsedReq.Model)
 	reqLog = reqLog.With(zap.String("model", parsedReq.Model), zap.Bool("stream", parsedReq.Stream))
 	// 在请求上下文中记录 thinking 状态，供 Antigravity 最终模型 key 推导/模型维度限流使用
@@ -2301,7 +2305,10 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		UserAgent: c.GetHeader("User-Agent"),
 		APIKeyID:  apiKey.ID,
 	}
-	sessionHash := h.gatewayService.GenerateSessionHash(parsedReq)
+	var sessionHash string
+	if apiKey.Group == nil || !apiKey.Group.ClaudeCodeOnly {
+		sessionHash = h.gatewayService.GenerateSessionHash(parsedReq)
+	}
 
 	// 选择支持该模型的账号
 	account, err := h.gatewayService.SelectAccountForModel(c.Request.Context(), apiKey.GroupID, sessionHash, parsedReq.Model)

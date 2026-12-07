@@ -3495,6 +3495,25 @@ func TestGatewayService_GroupResolution_FallbackUsesLiteOnce(t *testing.T) {
 	require.Equal(t, 2, groupRepo.getByIDLiteCalls) // fallback 解析 + require_privacy_set
 }
 
+func TestGatewayService_ClaudeCodePolicyRejectsRecognitionFlag(t *testing.T) {
+	group := &Group{ID: 20, Platform: PlatformAnthropic, Status: StatusActive, Hydrated: true, ClaudeCodeOnly: true}
+	ctx := SetClaudeCodeClient(context.WithValue(context.Background(), ctxkey.Group, group), true)
+	svc := &GatewayService{}
+	for _, forcePlatform := range []string{"", PlatformAntigravity} {
+		requestCtx := context.WithValue(ctx, ctxkey.ForcePlatform, forcePlatform)
+		_, _, err := svc.checkClaudeCodeRestriction(requestCtx, &group.ID)
+		require.ErrorIs(t, err, ErrClaudeCodeOnly)
+
+		exempt := WithClaudeCodePolicyAdmission(requestCtx, group.ID, ClaudeCodeCountTokens, "")
+		_, _, err = svc.checkClaudeCodeRestriction(exempt, &group.ID)
+		require.NoError(t, err)
+		require.False(t, claudeCodeStickyAllowed(exempt, group))
+		full := WithClaudeCodePolicyAdmission(requestCtx, group.ID, ClaudeCodeFull, "legacy-session-slot")
+		require.Equal(t, "legacy-session-slot", claudeCodeSessionSlotID(full, "qualified-sticky-key"))
+		require.Empty(t, claudeCodeSessionSlotID(full, ""))
+	}
+}
+
 func TestGatewayService_ResolveGatewayGroup_DetectsFallbackCycle(t *testing.T) {
 	ctx := context.Background()
 	groupID := int64(10)

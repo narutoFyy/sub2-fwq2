@@ -77,7 +77,7 @@ type Group struct {
 	LongContextPricingEnabled bool
 	ModelPricing              []ChannelModelPricing
 
-	// Claude Code 客户端限制
+	// Claude Code 入口降噪与客户端准入策略，封禁风险由上游独立判定。
 	ClaudeCodeOnly  bool
 	FallbackGroupID *int64
 	// 无效请求兜底分组（仅 anthropic 平台使用）
