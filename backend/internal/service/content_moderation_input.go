@@ -262,8 +262,12 @@ func (collector moderationTextCollector) collectLastRoleMessage(messages gjson.R
 	if normalizeContentModerationText(strings.Join(candidate, "\n")) == "" && len(candidateImages) == 0 {
 		return
 	}
-	*parts = append(*parts, candidate...)
-	*images = append(*images, candidateImages...)
+	if parts != nil {
+		*parts = append(*parts, candidate...)
+	}
+	if images != nil {
+		*images = append(*images, candidateImages...)
+	}
 }
 
 func (collector moderationTextCollector) collectLastAnthropicUserMessage(messages gjson.Result, parts *[]string, images *[]string) {
@@ -280,8 +284,12 @@ func (collector moderationTextCollector) collectLastAnthropicUserMessage(message
 	if normalizeContentModerationText(strings.Join(candidate, "\n")) == "" && len(candidateImages) == 0 {
 		return
 	}
-	*parts = append(*parts, candidate...)
-	*images = append(*images, candidateImages...)
+	if parts != nil {
+		*parts = append(*parts, candidate...)
+	}
+	if images != nil {
+		*images = append(*images, candidateImages...)
+	}
 }
 
 func (collector moderationTextCollector) collectAnthropicUserContentValue(value gjson.Result, parts *[]string, images *[]string) {
@@ -384,8 +392,12 @@ func (collector moderationTextCollector) collectLastGeminiContent(contents gjson
 	if normalizeContentModerationText(strings.Join(candidate, "\n")) == "" && len(candidateImages) == 0 {
 		return
 	}
-	*parts = append(*parts, candidate...)
-	*images = append(*images, candidateImages...)
+	if parts != nil {
+		*parts = append(*parts, candidate...)
+	}
+	if images != nil {
+		*images = append(*images, candidateImages...)
+	}
 }
 
 func (collector moderationTextCollector) collectContentValue(value gjson.Result, parts *[]string, images *[]string) {
@@ -457,6 +469,9 @@ func addModerationImageData(images *[]string, mimeType string, data string) {
 }
 
 func addModerationImage(images *[]string, image string) {
+	if images == nil {
+		return
+	}
 	image = strings.TrimSpace(image)
 	if image == "" {
 		return
@@ -495,6 +510,9 @@ func limitContentModerationImages(images []string) []string {
 }
 
 func (collector moderationTextCollector) addModerationText(parts *[]string, text string) {
+	if parts == nil {
+		return
+	}
 	if collector.stripReminders {
 		text = stripSystemReminderTags(text)
 	}

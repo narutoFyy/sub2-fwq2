@@ -1,7 +1,10 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -273,4 +276,157 @@ func TestExtractContentModerationInput_AnthropicURLImageSources(t *testing.T) {
 			require.Equal(t, []string{tc.image}, input.Images)
 		})
 	}
+}
+
+func TestExtractContentModerationInput_ImagesAcrossProtocols(t *testing.T) {
+	tests := []struct {
+		name     string
+		protocol string
+		body     string
+		images   []string
+	}{
+		{
+			name:     "anthropic base64 and url",
+			protocol: ContentModerationProtocolAnthropicMessages,
+			body:     `{"messages":[{"role":"user","content":[{"type":"text","text":"old"}]},{"role":"assistant","content":"answer"},{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUJDRA=="}},{"type":"image","source":{"type":"url","url":"https://example.com/latest.png"}}]}]}`,
+			images:   []string{"data:image/png;base64,QUJDRA==", "https://example.com/latest.png"},
+		},
+		{
+			name:     "openai chat base64 and url",
+			protocol: ContentModerationProtocolOpenAIChat,
+			body:     `{"messages":[{"role":"user","content":"old"},{"role":"assistant","content":"answer"},{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/latest.png"}},{"type":"input_image","mime_type":"image/png","data":"QUJDRA=="}]}]}`,
+			images:   []string{"https://example.com/latest.png", "data:image/png;base64,QUJDRA=="},
+		},
+		{
+			name:     "openai responses base64 and url",
+			protocol: ContentModerationProtocolOpenAIResponses,
+			body:     `{"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"old"}]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]},{"type":"message","role":"user","content":[{"type":"input_image","image_url":"https://example.com/latest.png"},{"type":"input_image","mime_type":"image/png","data":"QUJDRA=="}]}]}`,
+			images:   []string{"https://example.com/latest.png", "data:image/png;base64,QUJDRA=="},
+		},
+		{
+			name:     "gemini base64 and url",
+			protocol: ContentModerationProtocolGemini,
+			body:     `{"contents":[{"role":"user","parts":[{"text":"old"}]},{"role":"model","parts":[{"text":"answer"}]},{"role":"user","parts":[{"inline_data":{"mime_type":"image/png","data":"QUJDRA=="}},{"file_data":{"file_uri":"https://example.com/latest.png"}}]}]}`,
+			images:   []string{"data:image/png;base64,QUJDRA==", "https://example.com/latest.png"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			input := ExtractContentModerationInput(tt.protocol, []byte(tt.body))
+			require.Equal(t, tt.images, input.Images)
+		})
+	}
+}
+
+func TestContentModerationKeywordCollectorsIgnoreImagesWithNilOutput(t *testing.T) {
+	tests := []struct {
+		name     string
+		protocol string
+		body     string
+		wantText string
+	}{
+		{
+			name:     "anthropic system and history",
+			protocol: ContentModerationProtocolAnthropicMessages,
+			body:     `{"messages":[{"role":"system","content":[{"type":"image","source":{"type":"url","url":"https://example.com/system.png"}},{"type":"text","text":"system policy"}]},{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUJDRA=="}},{"type":"text","text":"old question"}]},{"role":"assistant","content":"answer"},{"role":"user","content":"latest question"}]}`,
+			wantText: "system policy\nold question\nlatest question",
+		},
+		{
+			name:     "openai chat system and history",
+			protocol: ContentModerationProtocolOpenAIChat,
+			body:     `{"messages":[{"role":"system","content":[{"type":"image_url","image_url":{"url":"https://example.com/system.png"}},{"type":"text","text":"system policy"}]},{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/old.png"}},{"type":"text","text":"old question"}]},{"role":"assistant","content":"answer"},{"role":"user","content":"latest question"}]}`,
+			wantText: "system policy\nold question\nlatest question",
+		},
+		{
+			name:     "openai responses system and history",
+			protocol: ContentModerationProtocolOpenAIResponses,
+			body:     `{"input":[{"type":"message","role":"system","content":[{"type":"input_image","image_url":"https://example.com/system.png"},{"type":"input_text","text":"system policy"}]},{"type":"message","role":"user","content":[{"type":"input_image","image_url":"https://example.com/old.png"},{"type":"input_text","text":"old question"}]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"latest question"}]}]}`,
+			wantText: "system policy\nold question\nlatest question",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.NotPanics(t, func() {
+				got := extractContentModerationBoundedKeywordText(tt.protocol, []byte(tt.body))
+				require.Equal(t, tt.wantText, got)
+			})
+		})
+	}
+}
+
+func TestContentModerationCheck_ImageHistoryAcrossProtocolsDoesNotPanic(t *testing.T) {
+	var requests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(moderationAPIResponse{
+			Model:   "omni-moderation-latest",
+			Results: []moderationAPIResult{{CategoryScores: map[string]float64{"sexual": 0.01}}},
+		})
+	}))
+	defer server.Close()
+
+	tests := []struct {
+		name     string
+		protocol string
+		body     string
+	}{
+		{
+			name:     "anthropic",
+			protocol: ContentModerationProtocolAnthropicMessages,
+			body:     `{"messages":[{"role":"system","content":[{"type":"image","source":{"type":"url","url":"https://example.com/system.png"}},{"type":"text","text":"system policy"}]},{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUJDRA=="}},{"type":"text","text":"old question"}]},{"role":"assistant","content":"answer"},{"role":"user","content":[{"type":"text","text":"latest question"},{"type":"image","source":{"type":"url","url":"https://example.com/latest.png"}}]}]}`,
+		},
+		{
+			name:     "openai chat",
+			protocol: ContentModerationProtocolOpenAIChat,
+			body:     `{"messages":[{"role":"system","content":[{"type":"image_url","image_url":{"url":"https://example.com/system.png"}},{"type":"text","text":"system policy"}]},{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/old.png"}},{"type":"text","text":"old question"}]},{"role":"assistant","content":"answer"},{"role":"user","content":[{"type":"text","text":"latest question"},{"type":"image_url","image_url":{"url":"https://example.com/latest.png"}}]}]}`,
+		},
+		{
+			name:     "openai responses",
+			protocol: ContentModerationProtocolOpenAIResponses,
+			body:     `{"input":[{"type":"message","role":"system","content":[{"type":"input_image","image_url":"https://example.com/system.png"},{"type":"input_text","text":"system policy"}]},{"type":"message","role":"user","content":[{"type":"input_image","image_url":"https://example.com/old.png"},{"type":"input_text","text":"old question"}]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"latest question"},{"type":"input_image","image_url":"https://example.com/latest.png"}]}]}`,
+		},
+		{
+			name:     "gemini",
+			protocol: ContentModerationProtocolGemini,
+			body:     `{"systemInstruction":{"parts":[{"text":"system policy"},{"inline_data":{"mime_type":"image/png","data":"QUJDRA=="}}]},"contents":[{"role":"user","parts":[{"text":"old question"},{"file_data":{"file_uri":"https://example.com/old.png"}}]},{"role":"model","parts":[{"text":"answer"}]},{"role":"user","parts":[{"text":"latest question"},{"inline_data":{"mime_type":"image/png","data":"QUJDRA=="}},{"file_data":{"file_uri":"https://example.com/latest.png"}}]}]}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := defaultContentModerationConfig()
+			cfg.Enabled = true
+			cfg.Mode = ContentModerationModePreBlock
+			cfg.BaseURL = server.URL
+			cfg.APIKeys = []string{"sk-test"}
+			rawCfg, err := json.Marshal(cfg)
+			require.NoError(t, err)
+			svc := NewContentModerationService(
+				&contentModerationTestSettingRepo{values: map[string]string{
+					SettingKeyRiskControlEnabled:      "true",
+					SettingKeyContentModerationConfig: string(rawCfg),
+				}},
+				&contentModerationTestRepo{},
+				&contentModerationTestHashCache{},
+				nil, nil, nil, nil, nil,
+			)
+			t.Cleanup(svc.Stop)
+
+			var decision *ContentModerationDecision
+			require.NotPanics(t, func() {
+				decision, err = svc.Check(context.Background(), ContentModerationCheckInput{
+					Endpoint: "/v1/messages",
+					Provider: "test",
+					Model:    "test-model",
+					Protocol: tt.protocol,
+					Body:     []byte(tt.body),
+				})
+			})
+			require.NoError(t, err)
+			require.NotNil(t, decision)
+			require.True(t, decision.Allowed)
+		})
+	}
+	require.Equal(t, len(tests), requests)
 }
