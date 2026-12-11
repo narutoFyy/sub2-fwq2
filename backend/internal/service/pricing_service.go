@@ -639,6 +639,7 @@ func (s *PricingService) reloadCustomPricingLayers() error {
 	s.pricingData = data
 	s.customFilesHash = fingerprint
 	s.mu.Unlock()
+	InvalidateModelPlazaCache()
 
 	logger.LegacyPrintf("service.pricing", "[Pricing] Custom pricing files changed, reloaded %d models from %s", len(data), pricingFile)
 	return nil

@@ -609,6 +609,36 @@ func TestResolveCompositeModelOwnershipUsesModelsCacheInvalidation(t *testing.T)
 	require.Equal(t, int64(2), repo.listByGroupCalls.Load())
 }
 
+func TestModelPlazaGroupModelsUseCurrentSchedulableAccounts(t *testing.T) {
+	ctx := context.Background()
+	groupID := int64(9)
+	repo := &modelsListAccountRepoStub{byGroup: map[int64][]Account{
+		groupID: {{Platform: PlatformAnthropic, Credentials: map[string]any{
+			"model_mapping": map[string]any{"claude-old": "claude-old"},
+		}}},
+	}}
+	svc := &GatewayService{
+		accountRepo:        repo,
+		modelsListCache:    gocache.New(time.Minute, 0),
+		modelsListCacheTTL: time.Minute,
+	}
+	require.Equal(t, []string{"claude-old"}, svc.GetAvailableModels(ctx, &groupID, PlatformAnthropic))
+
+	repo.byGroup[groupID][0].Credentials = map[string]any{
+		"model_mapping": map[string]any{"claude-new": "claude-new"},
+	}
+	models, schedulable := svc.ListSchedulableGroupModels(ctx, groupID, PlatformAnthropic)
+	require.True(t, schedulable)
+	require.Equal(t, []string{"claude-new"}, models)
+	require.EqualValues(t, 2, repo.listByGroupCalls.Load())
+	require.Equal(t, []string{"claude-old"}, svc.GetAvailableModels(ctx, &groupID, PlatformAnthropic))
+
+	delete(repo.byGroup, groupID)
+	models, schedulable = svc.ListSchedulableGroupModels(ctx, groupID, PlatformAnthropic)
+	require.False(t, schedulable)
+	require.Empty(t, models)
+}
+
 func TestGetAvailableModels_ErrorAndGlobalListBranches(t *testing.T) {
 	resetGatewayHotpathStatsForTest()
 

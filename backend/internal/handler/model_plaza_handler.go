@@ -35,11 +35,6 @@ type modelPlazaCacheEntry struct {
 	lastUsed  uint64
 }
 
-type modelPlazaCacheLoadResult struct {
-	response  []byte
-	cacheable bool
-}
-
 // modelPlazaResponseCache stores serialized response bytes. Keeping the JSON
 // bytes immutable prevents callers and concurrent encoders from sharing mutable
 // slices, maps, or pricing pointers.
@@ -94,7 +89,7 @@ func (c *modelPlazaResponseCache) get(
 		if entry, ok := c.entries[key]; ok && time.Now().Before(entry.expiresAt) {
 			out := append([]byte(nil), entry.response...)
 			c.mu.Unlock()
-			return modelPlazaCacheLoadResult{response: out, cacheable: true}, nil
+			return out, nil
 		}
 		c.mu.Unlock()
 
@@ -115,7 +110,7 @@ func (c *modelPlazaResponseCache) get(
 			}
 		}
 		c.mu.Unlock()
-		return modelPlazaCacheLoadResult{response: append([]byte(nil), response...), cacheable: cacheable}, nil
+		return response, nil
 	})
 	select {
 	case <-ctx.Done():
@@ -124,11 +119,11 @@ func (c *modelPlazaResponseCache) get(
 		if result.Err != nil {
 			return nil, result.Err
 		}
-		loaded, ok := result.Val.(modelPlazaCacheLoadResult)
+		loaded, ok := result.Val.([]byte)
 		if !ok {
 			return nil, errors.New("model plaza cache returned unexpected value")
 		}
-		return append([]byte(nil), loaded.response...), nil
+		return append([]byte(nil), loaded...), nil
 	}
 }
 
@@ -198,10 +193,10 @@ func (l plazaGatewayModelLister) ListGroupModelIDs(ctx context.Context, g *servi
 	if g == nil || l.gatewayService == nil {
 		return nil
 	}
-	if _, ok := l.gatewayService.GetSchedulablePlatforms(ctx, &g.ID)[g.Platform]; !ok {
+	available, schedulable := l.gatewayService.ListSchedulableGroupModels(ctx, g.ID, g.Platform)
+	if !schedulable {
 		return nil
 	}
-	available := l.gatewayService.GetAvailableModels(ctx, &g.ID, g.Platform)
 	models := modelListingSource(g.Platform, available, defaultModelIDsForPlatform(g.Platform))
 	if g.ModelAllowlistEnabled() {
 		models = g.ModelAllowlist.FilterForListing(models)
@@ -360,7 +355,7 @@ func modelPlazaCacheKey(authed bool, userID int64, language, description string,
 		_, _ = h.Write(length[:])
 		_, _ = h.Write([]byte(value))
 	}
-	writeString(domain.NormalizeAcceptLanguage(language))
+	writeString(language)
 	writeString(description)
 	var count [8]byte
 	binary.BigEndian.PutUint64(count[:], uint64(len(ids)))

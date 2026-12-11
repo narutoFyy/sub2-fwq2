@@ -1470,7 +1470,6 @@ func (s *adminServiceImpl) AdminUpdateAPIKeyGroupID(ctx context.Context, keyID i
 	if err := s.apiKeyRepo.Update(ctx, apiKey, APIKeyUpdateFields{GroupID: true}); err != nil {
 		return nil, fmt.Errorf("update api key: %w", err)
 	}
-	InvalidateModelPlazaCache()
 
 	// 失效认证缓存
 	if s.authCacheInvalidator != nil {
