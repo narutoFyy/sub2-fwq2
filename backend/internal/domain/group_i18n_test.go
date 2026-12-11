@@ -1,6 +1,9 @@
 package domain
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestGroupI18nLocalize(t *testing.T) {
 	i18n := GroupI18n{
@@ -37,6 +40,29 @@ func TestGroupI18nLocalize(t *testing.T) {
 			if gotName != tt.wantName || gotDescription != tt.wantDescription {
 				t.Fatalf("Localize(%q) = (%q, %q), want (%q, %q)",
 					tt.acceptLanguage, gotName, gotDescription, tt.wantName, tt.wantDescription)
+			}
+		})
+	}
+}
+
+func TestNormalizeAcceptLanguage(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "preferred Chinese region", in: "zh-CN,zh;q=0.9", want: "zh-CN"},
+		{name: "extra lower preference", in: "zh-CN,zh;q=0.9,en;q=0.8", want: "zh-CN"},
+		{name: "regional fallback remains stable", in: "zh-CN,en;q=0.5", want: "zh-CN"},
+		{name: "unsupported regions fold to supported primary", in: "en-random-1234", want: "en"},
+		{name: "unknown random language folds to default", in: "xx-rand-1234", want: ""},
+		{name: "malformed locale folds to default", in: "en--US", want: ""},
+		{name: "oversized header folds to default", in: "zh-CN," + strings.Repeat("en,", maxAcceptLanguageLength), want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := NormalizeAcceptLanguage(tt.in); got != tt.want {
+				t.Fatalf("NormalizeAcceptLanguage(%q) = %q, want %q", tt.in, got, tt.want)
 			}
 		})
 	}

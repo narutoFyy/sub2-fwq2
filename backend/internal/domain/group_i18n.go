@@ -5,6 +5,8 @@ import (
 	"strings"
 )
 
+const maxAcceptLanguageLength = 512
+
 // GroupLocaleText 是分组名称与描述在某个界面语言下的译文。
 // 字段为空表示该语言沿用分组自身的 name/description。
 type GroupLocaleText struct {
@@ -20,7 +22,14 @@ type GroupI18n map[string]GroupLocaleText
 // acceptLanguage 是 Accept-Language 请求头。只采用其中优先级最高的语言：原字段的语言
 // 未知，退到次选语言的译文不一定比原字段更合适。
 func (m GroupI18n) Localize(acceptLanguage, name, description string) (string, string) {
-	text, ok := m.lookup(preferredLanguage(acceptLanguage))
+	return m.LocalizeLanguage(NormalizeAcceptLanguage(acceptLanguage), name, description)
+}
+
+// LocalizeLanguage returns the translation for a language already returned by
+// NormalizeAcceptLanguage. Keeping this entry point lets handlers normalize a
+// request once and reuse the exact same value for cache keys and localization.
+func (m GroupI18n) LocalizeLanguage(language, name, description string) (string, string) {
+	text, ok := m.lookup(language)
 	if !ok {
 		return name, description
 	}
@@ -31,6 +40,65 @@ func (m GroupI18n) Localize(acceptLanguage, name, description string) (string, s
 		description = text.Description
 	}
 	return name, description
+}
+
+// NormalizeAcceptLanguage returns a bounded cache-safe language tag using the
+// same preference rules as GroupI18n.Localize. The UI currently supports
+// English and Chinese, and Japanese remains supported for existing group
+// translations. Common exact regional forms are preserved. Other regions of
+// those languages fold to their primary language, while unsupported, malformed,
+// and oversized values fold to the default language (the empty string).
+func NormalizeAcceptLanguage(acceptLanguage string) string {
+	if len(acceptLanguage) > maxAcceptLanguageLength {
+		return ""
+	}
+	tag := preferredLanguage(acceptLanguage)
+	if !validLocaleTag(tag) {
+		return ""
+	}
+	tag = CanonicalLocale(tag)
+	primary, _, _ := strings.Cut(tag, "-")
+	switch primary {
+	case "en", "zh", "ja":
+	default:
+		return ""
+	}
+	switch tag {
+	case "en", "en-US", "en-GB", "zh", "zh-CN", "zh-TW", "zh-Hant", "zh-Hant-TW", "ja", "ja-JP":
+		return tag
+	default:
+		return primary
+	}
+}
+
+func validLocaleTag(tag string) bool {
+	if tag == "" || len(tag) > 63 {
+		return false
+	}
+	parts := strings.Split(strings.ReplaceAll(strings.TrimSpace(tag), "_", "-"), "-")
+	if len(parts) == 0 || len(parts[0]) < 2 || len(parts[0]) > 8 {
+		return false
+	}
+	for _, r := range parts[0] {
+		if !isASCIILetter(r) {
+			return false
+		}
+	}
+	for _, part := range parts[1:] {
+		if len(part) == 0 || len(part) > 8 {
+			return false
+		}
+		for _, r := range part {
+			if !isASCIILetter(r) && (r < '0' || r > '9') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isASCIILetter(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z'
 }
 
 // LocalizeName 是只需要名称时的 Localize。
@@ -100,7 +168,7 @@ func preferredLanguage(acceptLanguage string) string {
 		q := 1.0
 		if value, ok := strings.CutPrefix(strings.TrimSpace(params), "q="); ok {
 			parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-			if err != nil {
+			if err != nil || parsed < 0 || parsed > 1 {
 				continue
 			}
 			q = parsed
