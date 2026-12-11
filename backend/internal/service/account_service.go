@@ -285,6 +285,7 @@ func (s *AccountService) Create(ctx context.Context, req CreateAccountRequest) (
 			return nil, fmt.Errorf("bind groups: %w", err)
 		}
 	}
+	InvalidateModelPlazaCache()
 
 	return account, nil
 }
@@ -410,6 +411,7 @@ func (s *AccountService) Update(ctx context.Context, id int64, req UpdateAccount
 			return nil, fmt.Errorf("bind groups: %w", err)
 		}
 	}
+	InvalidateModelPlazaCache()
 
 	return account, nil
 }
@@ -434,6 +436,7 @@ func (s *AccountService) Delete(ctx context.Context, id int64) error {
 	if err := s.accountRepo.Delete(ctx, id); err != nil {
 		return fmt.Errorf("delete account: %w", err)
 	}
+	InvalidateModelPlazaCache()
 
 	return nil
 }

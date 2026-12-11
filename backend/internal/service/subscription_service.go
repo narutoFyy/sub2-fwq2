@@ -174,6 +174,7 @@ func (s *SubscriptionService) StartSubCacheInvalidationSubscriber(ctx context.Co
 }
 
 func (s *SubscriptionService) invalidateSubscriptionCaches(userID, groupID int64) error {
+	InvalidateModelPlazaCache()
 	s.InvalidateSubCacheSync(userID, groupID)
 	if s.billingCacheService == nil {
 		return nil
@@ -276,6 +277,7 @@ func (s *SubscriptionService) maybeInvalidateAssignmentCaches(userID, groupID in
 	if deferred {
 		return
 	}
+	InvalidateModelPlazaCache()
 
 	s.InvalidateSubCache(userID, groupID)
 	if s.billingCacheService != nil {
@@ -442,6 +444,7 @@ func (s *SubscriptionService) createSubscription(ctx context.Context, input *Ass
 	if err := s.userSubRepo.Create(ctx, sub); err != nil {
 		return nil, err
 	}
+	InvalidateModelPlazaCache()
 
 	// 重新获取完整订阅信息（包含关联）
 	return s.userSubRepo.GetByID(ctx, sub.ID)
@@ -607,6 +610,7 @@ func (s *SubscriptionService) RevokeSubscription(ctx context.Context, subscripti
 	if err := s.userSubRepo.Delete(ctx, subscriptionID); err != nil {
 		return err
 	}
+	InvalidateModelPlazaCache()
 
 	if err := s.invalidateSubscriptionCaches(sub.UserID, sub.GroupID); err != nil {
 		return err
@@ -643,6 +647,7 @@ func (s *SubscriptionService) RestoreSubscription(ctx context.Context, subscript
 	if err != nil {
 		return nil, err
 	}
+	InvalidateModelPlazaCache()
 
 	if err := s.invalidateSubscriptionCaches(restored.UserID, restored.GroupID); err != nil {
 		return nil, err
@@ -721,6 +726,7 @@ func (s *SubscriptionService) ExtendSubscription(ctx context.Context, subscripti
 	}
 
 	// 失效订阅缓存
+	InvalidateModelPlazaCache()
 	s.InvalidateSubCache(sub.UserID, sub.GroupID)
 	if s.billingCacheService != nil {
 		userID, groupID := sub.UserID, sub.GroupID

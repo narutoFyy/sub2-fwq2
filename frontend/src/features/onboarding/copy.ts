@@ -1,6 +1,6 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { GuideClient } from './config'
+import { SUPPORT_QQ, SUPPORT_QQ_GROUP, type GuideClient } from './config'
 
 export function useGuideCopy() {
   const { locale } = useI18n()
@@ -53,7 +53,7 @@ export const guideCopyZh = {
   },
   buy: {
     title: '先买一个兑换码',
-    body: (label: string) => `点击左侧的「${label}」，在新打开的页面里选购额度，付款后会拿到一个兑换码。`,
+    body: (label: string) => `点击左侧的「${label}」，在新打开的页面里选购额度（1 / 5 / 10 / 50 / 100 / 200 / 300 刀），付款后会拿到一个兑换码。单次充值超过 300 元，可直接联系管理员充值，免小铺 3% 手续费：QQ ${SUPPORT_QQ} / 售后群 ${SUPPORT_QQ_GROUP}。`,
     hint: '会在新标签页打开，买好后回到这里继续。',
     already: '我已经有兑换码'
   },
@@ -302,7 +302,7 @@ export const guideCopyEn: GuideCopy = {
   },
   buy: {
     title: 'First, get a redeem code',
-    body: (label: string) => `Click “${label}” on the left, choose an amount on the page that opens, and you'll get a redeem code after paying.`,
+    body: (label: string) => `Click “${label}” on the left and choose an amount on the page that opens ($1 / $5 / $10 / $50 / $100 / $200 / $300). You’ll get a redeem code after paying. For a single top-up over CNY 300, contact an admin directly to avoid the shop’s 3% fee: QQ ${SUPPORT_QQ} / support group ${SUPPORT_QQ_GROUP}.`,
     hint: 'It opens in a new tab. Come back here when you have the code.',
     already: 'I already have a code'
   },

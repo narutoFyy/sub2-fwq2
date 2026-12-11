@@ -2,14 +2,126 @@ package handler
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"log/slog"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/sync/singleflight"
 )
+
+const (
+	modelPlazaCacheTTL        = 45 * time.Second
+	modelPlazaCacheMaxEntries = 256
+)
+
+type modelPlazaCacheEntry struct {
+	response  []byte
+	expiresAt time.Time
+	lastUsed  uint64
+}
+
+// modelPlazaResponseCache stores serialized response bytes. Keeping the JSON
+// bytes immutable prevents callers and concurrent encoders from sharing mutable
+// slices, maps, or pricing pointers.
+type modelPlazaResponseCache struct {
+	mu         sync.Mutex
+	entries    map[string]modelPlazaCacheEntry
+	sequence   uint64
+	generation uint64
+	flight     singleflight.Group
+}
+
+func newModelPlazaResponseCache() *modelPlazaResponseCache {
+	return &modelPlazaResponseCache{entries: make(map[string]modelPlazaCacheEntry)}
+}
+
+func (c *modelPlazaResponseCache) invalidate() {
+	c.mu.Lock()
+	c.entries = make(map[string]modelPlazaCacheEntry)
+	c.generation++
+	c.mu.Unlock()
+}
+
+func (c *modelPlazaResponseCache) get(key string, load func() ([]byte, error)) ([]byte, error) {
+	now := time.Now()
+	c.mu.Lock()
+	if entry, ok := c.entries[key]; ok && now.Before(entry.expiresAt) {
+		c.sequence++
+		entry.lastUsed = c.sequence
+		c.entries[key] = entry
+		out := append([]byte(nil), entry.response...)
+		c.mu.Unlock()
+		return out, nil
+	}
+	delete(c.entries, key)
+	generation := c.generation
+	c.mu.Unlock()
+
+	flightKey := key + ":generation:" + strconv.FormatUint(generation, 10)
+	result, err, _ := c.flight.Do(flightKey, func() (any, error) {
+		// Recheck after joining singleflight. Another caller may have populated it.
+		c.mu.Lock()
+		if entry, ok := c.entries[key]; ok && time.Now().Before(entry.expiresAt) {
+			out := append([]byte(nil), entry.response...)
+			c.mu.Unlock()
+			return out, nil
+		}
+		c.mu.Unlock()
+
+		response, err := load()
+		if err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		if c.generation == generation {
+			c.sequence++
+			c.entries[key] = modelPlazaCacheEntry{
+				response:  append([]byte(nil), response...),
+				expiresAt: time.Now().Add(modelPlazaCacheTTL),
+				lastUsed:  c.sequence,
+			}
+			if len(c.entries) > modelPlazaCacheMaxEntries {
+				c.evictOldestLocked()
+			}
+		}
+		c.mu.Unlock()
+		return append([]byte(nil), response...), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	response, ok := result.([]byte)
+	if !ok {
+		return nil, errors.New("model plaza cache returned unexpected value")
+	}
+	return append([]byte(nil), response...), nil
+}
+
+func (c *modelPlazaResponseCache) evictOldestLocked() {
+	var oldestKey string
+	var oldest uint64
+	for key, entry := range c.entries {
+		if oldestKey == "" || entry.lastUsed < oldest {
+			oldestKey, oldest = key, entry.lastUsed
+		}
+	}
+	if oldestKey != "" {
+		delete(c.entries, oldestKey)
+	}
+}
 
 // ModelPlazaHandler 处理「模型广场」查询。
 //
@@ -23,6 +135,7 @@ type ModelPlazaHandler struct {
 	apiKeyService  *service.APIKeyService
 	settingService *service.SettingService
 	modelLister    service.PlazaGroupModelLister
+	cache          *modelPlazaResponseCache
 }
 
 // NewModelPlazaHandler 创建模型广场 handler。
@@ -31,11 +144,20 @@ func NewModelPlazaHandler(
 	apiKeyService *service.APIKeyService,
 	settingService *service.SettingService,
 	gatewayService *service.GatewayService,
+	cacheHandles ...*service.ModelPlazaCache,
 ) *ModelPlazaHandler {
+	cache := newModelPlazaResponseCache()
+	cacheHandle := service.NewModelPlazaCache()
+	if len(cacheHandles) > 0 && cacheHandles[0] != nil {
+		cacheHandle = cacheHandles[0]
+	}
+	cacheHandle.SetOnInvalidate(cache.invalidate)
+	service.RegisterModelPlazaCache(cacheHandle)
 	h := &ModelPlazaHandler{
 		plazaService:   plazaService,
 		apiKeyService:  apiKeyService,
 		settingService: settingService,
+		cache:          cache,
 	}
 	if gatewayService != nil {
 		h.modelLister = plazaGatewayModelLister{gatewayService: gatewayService}
@@ -154,41 +276,63 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		return
 	}
 
-	groups, err := h.plazaService.ListGroupsFiltered(c.Request.Context(), h.modelLister, rt.HiddenGroupIDs)
+	acceptLanguage := c.GetHeader("Accept-Language")
+	key := modelPlazaCacheKey(authed, subject.UserID, acceptLanguage, rt.HiddenGroupIDs)
+	load := func() ([]byte, error) {
+		groups, err := h.plazaService.ListGroupsFiltered(c.Request.Context(), h.modelLister, rt.HiddenGroupIDs)
+		if err != nil {
+			return nil, err
+		}
+		// allowedGroups == nil 表示匿名；登录用户恒为非 nil（可能为空集合）。
+		var allowedGroups map[int64]struct{}
+		var restrictPublicGroups bool
+		var userRates map[int64]float64
+		if authed {
+			allowedGroups, restrictPublicGroups, err = h.apiKeyService.GetUserGroupVisibility(c.Request.Context(), subject.UserID)
+			if err != nil {
+				return nil, err
+			}
+			userRates, err = h.apiKeyService.GetUserGroupRates(c.Request.Context(), subject.UserID)
+			if err != nil {
+				slog.Warn("model_plaza_user_rates_failed", "error", err, "user_id", subject.UserID)
+				userRates = nil
+			}
+		}
+		visible := filterPlazaVisibleGroups(groups, allowedGroups, restrictPublicGroups)
+		out := toLocalizedModelPlazaGroups(visible, userRates, acceptLanguage)
+		return json.Marshal(response.Response{Code: 0, Message: "success", Data: modelPlazaResponse{
+			Description: rt.Description,
+			Groups:      out,
+		}})
+	}
+	data, err := h.cache.get(key, load)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-
-	// allowedGroups == nil 表示匿名；登录用户恒为非 nil（可能为空集合）。
-	var allowedGroups map[int64]struct{}
-	var restrictPublicGroups bool
-	var userRates map[int64]float64
-	if authed {
-		allowedGroups, restrictPublicGroups, err = h.apiKeyService.GetUserGroupVisibility(c.Request.Context(), subject.UserID)
-		if err != nil {
-			// 可见性数据拿不到时不能静默降级成匿名视图（会错漏专属分组），直接报错。
-			response.ErrorFrom(c, err)
-			return
-		}
-		userRates, err = h.apiKeyService.GetUserGroupRates(c.Request.Context(), subject.UserID)
-		if err != nil {
-			// 专属倍率仅是展示增强，失败降级为分组默认倍率。
-			slog.Warn("model_plaza_user_rates_failed", "error", err, "user_id", subject.UserID)
-			userRates = nil
-		}
-	}
-
-	visible := filterPlazaVisibleGroups(groups, allowedGroups, restrictPublicGroups)
-
 	// 广场可匿名访问，分组文案随请求语言变化，提示中间缓存按语言区分。
 	// 追加而非覆盖：CORS 中间件已为具体来源写入 Vary: Origin。
 	c.Writer.Header().Add("Vary", "Accept-Language")
-	out := toLocalizedModelPlazaGroups(visible, userRates, c.GetHeader("Accept-Language"))
-	response.Success(c, modelPlazaResponse{
-		Description: rt.Description,
-		Groups:      out,
-	})
+	c.Data(http.StatusOK, "application/json; charset=utf-8", data)
+}
+
+func modelPlazaCacheKey(authed bool, userID int64, language string, hidden map[int64]struct{}) string {
+	ids := make([]int64, 0, len(hidden))
+	for id := range hidden {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	h := sha256.New()
+	h.Write([]byte(strings.TrimSpace(language)))
+	for _, id := range ids {
+		h.Write([]byte{0})
+		h.Write([]byte(strconv.FormatInt(id, 10)))
+	}
+	identity := "anonymous"
+	if authed {
+		identity = "user:" + strconv.FormatInt(userID, 10)
+	}
+	return identity + ":" + hex.EncodeToString(h.Sum(nil))
 }
 
 // filterPlazaVisibleGroups 按登录态裁剪分组可见性。

@@ -2,6 +2,7 @@
 
 /** 客服 QQ 群：引导每张卡片底部的「不想配置？」入口展示。 */
 export const SUPPORT_QQ_GROUP = '1127453722'
+export const SUPPORT_QQ = '3368833742'
 
 /**
  * 引导里可选的用法：两个编程工具（要装软件、经 CC Switch 导入）、生图（网页里直接画，

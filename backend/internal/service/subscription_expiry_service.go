@@ -113,6 +113,7 @@ func (s *SubscriptionExpiryService) runOnce() {
 		return
 	}
 	if updated > 0 {
+		InvalidateModelPlazaCache()
 		log.Printf("[SubscriptionExpiry] Updated %d expired subscriptions", updated)
 	}
 	s.sendExpiryReminders(ctx)

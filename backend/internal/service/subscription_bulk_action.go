@@ -102,6 +102,7 @@ func (s *SubscriptionService) BulkSubscriptionAction(ctx context.Context, input 
 				return mutationErr
 			})
 			if err == nil && changed != nil {
+				InvalidateModelPlazaCache()
 				// Invalidate again after commit: concurrent readers could have filled
 				// a cache with the old row while the transaction was still open.
 				if cacheErr := s.invalidateSubscriptionCaches(changed.UserID, changed.GroupID); cacheErr != nil {

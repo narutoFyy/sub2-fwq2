@@ -7,7 +7,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -16,6 +20,154 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func TestModelPlazaResponseCache_HitExpiryAndImmutableBytes(t *testing.T) {
+	cache := newModelPlazaResponseCache()
+	var loads atomic.Int32
+	load := func() ([]byte, error) {
+		loads.Add(1)
+		return []byte("fresh"), nil
+	}
+
+	first, err := cache.get("public", load)
+	require.NoError(t, err)
+	first[0] = 'X'
+	second, err := cache.get("public", load)
+	require.NoError(t, err)
+	require.Equal(t, "fresh", string(second), "callers receive copies of immutable cached data")
+	require.EqualValues(t, 1, loads.Load(), "second request is a cache hit")
+
+	cache.mu.Lock()
+	entry := cache.entries["public"]
+	entry.expiresAt = time.Now().Add(-time.Second)
+	cache.entries["public"] = entry
+	cache.mu.Unlock()
+
+	_, err = cache.get("public", load)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, loads.Load(), "expired entries load fresh data")
+}
+
+func TestModelPlazaResponseCache_SingleflightAndInvalidation(t *testing.T) {
+	cache := newModelPlazaResponseCache()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var loads atomic.Int32
+	load := func() ([]byte, error) {
+		loads.Add(1)
+		close(started)
+		<-release
+		return []byte("value"), nil
+	}
+
+	const callers = 24
+	var wait sync.WaitGroup
+	wait.Add(callers)
+	ready := make(chan struct{}, callers)
+	errors := make(chan error, callers)
+	for range callers {
+		go func() {
+			defer wait.Done()
+			ready <- struct{}{}
+			_, err := cache.get("shared", load)
+			errors <- err
+		}()
+	}
+	for range callers {
+		<-ready
+	}
+	<-started
+	time.Sleep(25 * time.Millisecond)
+	close(release)
+	wait.Wait()
+	close(errors)
+	for err := range errors {
+		require.NoError(t, err)
+	}
+	require.EqualValues(t, 1, loads.Load(), "concurrent requests share one loader")
+
+	cache.invalidate()
+	_, err := cache.get("shared", func() ([]byte, error) {
+		loads.Add(1)
+		return []byte("updated"), nil
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 2, loads.Load(), "invalidation makes the next request reload")
+}
+
+func TestModelPlazaResponseCache_DoesNotStoreLoadFinishedAfterInvalidation(t *testing.T) {
+	cache := newModelPlazaResponseCache()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var loads atomic.Int32
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = cache.get("public", func() ([]byte, error) {
+			loads.Add(1)
+			close(started)
+			<-release
+			return []byte("old"), nil
+		})
+	}()
+	<-started
+	cache.invalidate()
+	close(release)
+	<-done
+
+	value, err := cache.get("public", func() ([]byte, error) {
+		loads.Add(1)
+		return []byte("new"), nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, "new", string(value))
+	require.EqualValues(t, 2, loads.Load(), "in-flight pre-invalidation data cannot repopulate cache")
+}
+
+func TestModelPlazaResponseCache_BoundedLRUEviction(t *testing.T) {
+	cache := newModelPlazaResponseCache()
+	for i := range modelPlazaCacheMaxEntries + 1 {
+		key := strconv.Itoa(i)
+		_, err := cache.get(key, func() ([]byte, error) { return []byte(key), nil })
+		require.NoError(t, err)
+	}
+	cache.mu.Lock()
+	count := len(cache.entries)
+	_, firstRetained := cache.entries["0"]
+	_, lastRetained := cache.entries[strconv.Itoa(modelPlazaCacheMaxEntries)]
+	cache.mu.Unlock()
+	require.Equal(t, modelPlazaCacheMaxEntries, count)
+	require.False(t, firstRetained, "least recently used entry is evicted")
+	require.True(t, lastRetained)
+}
+
+func TestModelPlazaCacheKey_IsolatesIdentityLanguageAndHiddenGroups(t *testing.T) {
+	hiddenA := map[int64]struct{}{3: {}, 1: {}}
+	hiddenB := map[int64]struct{}{1: {}, 4: {}}
+	publicKey := modelPlazaCacheKey(false, 10, "zh-CN", hiddenA)
+	require.Equal(t, publicKey, modelPlazaCacheKey(false, 99, "zh-CN", hiddenA), "anonymous requests share a public identity")
+	require.NotEqual(t, publicKey, modelPlazaCacheKey(true, 10, "zh-CN", hiddenA))
+	require.NotEqual(t, modelPlazaCacheKey(true, 10, "zh-CN", hiddenA), modelPlazaCacheKey(true, 11, "zh-CN", hiddenA))
+	require.NotEqual(t, modelPlazaCacheKey(true, 10, "zh-CN", hiddenA), modelPlazaCacheKey(true, 10, "en", hiddenA))
+	require.NotEqual(t, modelPlazaCacheKey(true, 10, "zh-CN", hiddenA), modelPlazaCacheKey(true, 10, "zh-CN", hiddenB))
+}
+
+func TestModelPlazaCacheHandle_ImmediatelyInvalidatesResponseCache(t *testing.T) {
+	cache := newModelPlazaResponseCache()
+	handle := service.NewModelPlazaCache()
+	handle.SetOnInvalidate(cache.invalidate)
+	var loads atomic.Int32
+	load := func() ([]byte, error) {
+		loads.Add(1)
+		return []byte("value"), nil
+	}
+	_, err := cache.get("user:7", load)
+	require.NoError(t, err)
+	handle.Invalidate()
+	_, err = cache.get("user:7", load)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, loads.Load())
+}
 
 func plazaGroups() []service.PlazaGroup {
 	return []service.PlazaGroup{

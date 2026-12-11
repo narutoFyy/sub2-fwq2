@@ -16,7 +16,7 @@ const ui = {
 }
 
 function stepsFor(lang: 'zh' | 'en', client: TutorialClient) {
-  const ctx: StepContext = { lang, client, ui, siteName: 'Site', endpoint: 'https://example.com/v1', qqGroup: '123456', plaza: true }
+  const ctx: StepContext = { lang, client, ui, siteName: 'Site', endpoint: 'https://example.com/v1', supportQQ: '3368833742', qqGroup: '1127453722', plaza: true }
   return buildSteps(ctx)
 }
 
@@ -79,6 +79,20 @@ describe.each(cases)('tutorial steps (%s, %s)', (lang, client) => {
 })
 
 describe('tutorial step content', () => {
+  it('shows current shop amounts and the direct top-up contact in both languages', () => {
+    const chinese = JSON.stringify(stepsFor('zh', 'codex')[0])
+    expect(chinese).toContain('1 / 5 / 10 / 50 / 100 / 200 / 300')
+    expect(chinese).toContain('3368833742')
+    expect(chinese).toContain('1127453722')
+    expect(chinese).toContain('3%')
+
+    const english = JSON.stringify(stepsFor('en', 'codex')[0])
+    expect(english).toContain('$1 / $5 / $10 / $50 / $100 / $200 / $300')
+    expect(english).toContain('3368833742')
+    expect(english).toContain('1127453722')
+    expect(english).toContain('3%')
+  })
+
   it('sends Claude Code users to a terminal but not Codex desktop users', () => {
     const claude = stepsFor('zh', 'claude-code').flatMap((s) => s.actions)
     const codex = stepsFor('zh', 'codex').flatMap((s) => s.actions)
@@ -90,11 +104,11 @@ describe('tutorial step content', () => {
   it('tells the reader how to get the code back and who to ask when payment goes wrong', () => {
     const text = JSON.stringify(stepsFor('zh', 'codex')[0])
     expect(text).toContain('订单查询')
-    expect(text).toContain('123456')
+    expect(text).toContain('1127453722')
   })
 
   it('adds the plaza link only when the plaza is enabled', () => {
-    const base = { lang: 'zh', client: 'codex', ui, siteName: 'Site', endpoint: 'x', qqGroup: '1' } as const
+    const base = { lang: 'zh', client: 'codex', ui, siteName: 'Site', endpoint: 'x', supportQQ: '3368833742', qqGroup: '1127453722' } as const
     const off = buildSteps({ ...base, plaza: false }).flatMap((s) => s.actions)
     const on = buildSteps({ ...base, plaza: true }).flatMap((s) => s.actions)
     expect(off.some((a) => a.link)).toBe(false)

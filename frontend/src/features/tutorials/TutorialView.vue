@@ -12,7 +12,7 @@ import ThemeToggleIcon from '@/components/common/ThemeToggleIcon.vue'
 import RollLink from '@/components/brand/RollLink.vue'
 import ModelIcon from '@/components/common/ModelIcon.vue'
 import GlowDots from '@/components/visual/GlowDots.vue'
-import { SUPPORT_QQ_GROUP } from '@/features/onboarding/config'
+import { SUPPORT_QQ, SUPPORT_QQ_GROUP } from '@/features/onboarding/config'
 import { useGuideStore } from '@/features/onboarding/guideStore'
 import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
 import TutorialCode from './TutorialCode.vue'
@@ -49,6 +49,7 @@ const steps = computed(() => buildSteps({
   ui: ui.value,
   siteName: siteName.value,
   endpoint: manualEndpoint.value,
+  supportQQ: SUPPORT_QQ,
   qqGroup: SUPPORT_QQ_GROUP,
   plaza: plazaOn.value
 }))

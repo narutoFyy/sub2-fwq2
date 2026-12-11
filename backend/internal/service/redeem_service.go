@@ -761,6 +761,7 @@ func (s *RedeemService) reduceOrCancelSubscription(ctx context.Context, userID, 
 	}
 
 	// 失效缓存
+	InvalidateModelPlazaCache()
 	s.subscriptionService.InvalidateSubCache(userID, groupID)
 
 	return nil

@@ -50,6 +50,7 @@ export interface StepContext {
   siteName: string
   /** 手动配置时填的 API 地址（Codex 已带 /v1）。 */
   endpoint: string
+  supportQQ: string
   qqGroup: string
   plaza: boolean
 }
@@ -76,7 +77,7 @@ function zh(c: StepContext): TutorialStep[] {
         { text: `登录本站，点击左侧菜单里的「${u.buy}」。小铺会在新标签页打开。`, shot: { id: 'sidebar-buy', caption: `左侧菜单最下面的「${u.buy}」` } },
         {
           text: '在小铺里选「额度卡」分类，再点一个面额。',
-          hint: '面额里的「刀」就是美元：10 刀 = 10 美元额度。',
+          hint: `可选面额：1 / 5 / 10 / 50 / 100 / 200 / 300 刀（美元）。单次充值超过 300 元可直接联系管理员充值，免小铺 3% 手续费：QQ ${c.supportQQ} / 售后群 ${qqGroup}。`,
           shot: { id: 'shop-list', legend: ['先选「额度卡」这个分类', '再点一个面额'] }
         },
         {
@@ -234,7 +235,7 @@ function en(c: StepContext): TutorialStep[] {
         { text: `Sign in and click “${u.buy}” in the left menu. The shop opens in a new tab.`, shot: { id: 'sidebar-buy', caption: `“${u.buy}” at the bottom of the left menu` } },
         {
           text: 'In the shop, pick the credit-card category, then click an amount.',
-          hint: 'The amount is in US dollars: “10” means $10 of credit.',
+          hint: `Available amounts: $1 / $5 / $10 / $50 / $100 / $200 / $300. For a single top-up over CNY 300, contact an admin directly to avoid the shop’s 3% fee: QQ ${c.supportQQ} / support group ${qqGroup}.`,
           shot: { id: 'shop-list', legend: ['Pick the credit-card category first', 'Then click an amount'] }
         },
         {
