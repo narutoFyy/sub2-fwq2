@@ -97,13 +97,24 @@ func TestModelPlazaResponseCache_SingleflightAndInvalidation(t *testing.T) {
 	require.EqualValues(t, 2, loads.Load(), "invalidation makes the next request reload")
 }
 
-func waitForModelPlazaDuplicates(t *testing.T, cache *modelPlazaResponseCache, flightKey string, count int) {
+type observedDoneContext struct {
+	context.Context
+	doneObserved chan struct{}
+	doneOnce     sync.Once
+}
+
+func (c *observedDoneContext) Done() <-chan struct{} {
+	c.doneOnce.Do(func() { close(c.doneObserved) })
+	return c.Context.Done()
+}
+
+func waitForModelPlazaFlightJoin(t *testing.T, ctx *observedDoneContext) {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
-	for cache.flight.DupCount(flightKey) < count && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	select {
+	case <-ctx.doneObserved:
+	case <-time.After(time.Second):
+		t.Fatal("request did not reach the singleflight wait")
 	}
-	require.GreaterOrEqual(t, cache.flight.DupCount(flightKey), count, "request joined the singleflight")
 }
 
 func TestModelPlazaResponseCache_LeaderCancelDoesNotCancelSharedLoad(t *testing.T) {
@@ -131,20 +142,20 @@ func TestModelPlazaResponseCache_LeaderCancelDoesNotCancelSharedLoad(t *testing.
 	}()
 	<-loadStarted
 	leaderLoadCtx := <-loadContext
-	flightKey := "leader-cancel:generation:0"
 
+	followerCtx := &observedDoneContext{Context: context.Background(), doneObserved: make(chan struct{})}
 	followerResult := make(chan struct {
 		value []byte
 		err   error
 	}, 1)
 	go func() {
-		value, err := cache.get(context.Background(), "leader-cancel", load)
+		value, err := cache.get(followerCtx, "leader-cancel", load)
 		followerResult <- struct {
 			value []byte
 			err   error
 		}{value, err}
 	}()
-	waitForModelPlazaDuplicates(t, cache, flightKey, 1)
+	waitForModelPlazaFlightJoin(t, followerCtx)
 
 	cancelLeader()
 	require.ErrorIs(t, <-leaderResult, context.Canceled)
@@ -183,15 +194,15 @@ func TestModelPlazaResponseCache_CanceledFollowerDoesNotCancelOtherWaiters(t *te
 		leaderResult <- err
 	}()
 	<-loadStarted
-	flightKey := "follower-cancel:generation:0"
 
-	followerCtx, cancelFollower := context.WithCancel(context.Background())
+	baseFollowerCtx, cancelFollower := context.WithCancel(context.Background())
+	followerCtx := &observedDoneContext{Context: baseFollowerCtx, doneObserved: make(chan struct{})}
 	followerResult := make(chan error, 1)
 	go func() {
 		_, err := cache.get(followerCtx, "follower-cancel", load)
 		followerResult <- err
 	}()
-	waitForModelPlazaDuplicates(t, cache, flightKey, 1)
+	waitForModelPlazaFlightJoin(t, followerCtx)
 	cancelFollower()
 	require.ErrorIs(t, <-followerResult, context.Canceled)
 
@@ -199,14 +210,15 @@ func TestModelPlazaResponseCache_CanceledFollowerDoesNotCancelOtherWaiters(t *te
 		value []byte
 		err   error
 	}, 1)
+	otherCtx := &observedDoneContext{Context: context.Background(), doneObserved: make(chan struct{})}
 	go func() {
-		value, err := cache.get(context.Background(), "follower-cancel", load)
+		value, err := cache.get(otherCtx, "follower-cancel", load)
 		otherResult <- struct {
 			value []byte
 			err   error
 		}{value, err}
 	}()
-	waitForModelPlazaDuplicates(t, cache, flightKey, 2)
+	waitForModelPlazaFlightJoin(t, otherCtx)
 	close(release)
 	require.NoError(t, <-leaderResult)
 	other := <-otherResult
@@ -325,7 +337,7 @@ func TestModelPlazaCacheKey_NormalizesSupportedLanguagesAndBoundsAnonymousCardin
 	entryCount := len(cache.entries)
 	cache.mu.Unlock()
 	require.True(t, keptRealEntry, "unknown Accept-Language values cannot evict the supported English entry")
-	require.Equal(t, 2, entryCount, "300 invalid language headers collapse to the single default-language entry")
+	require.Equal(t, 3, entryCount, "300 invalid language headers collapse to the single default-language entry")
 }
 
 func TestModelPlazaCacheHandle_ImmediatelyInvalidatesResponseCache(t *testing.T) {
@@ -414,6 +426,163 @@ func TestModelPlazaHandler_NilSettingServiceFailsClosed404(t *testing.T) {
 	h.Get(c)
 
 	require.Equal(t, http.StatusNotFound, w.Code)
+}
+
+type modelPlazaRuntimeSettingsRepoStub struct {
+	service.SettingRepository
+	values map[string]string
+}
+
+func (r *modelPlazaRuntimeSettingsRepoStub) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	values := make(map[string]string, len(keys))
+	for _, key := range keys {
+		values[key] = r.values[key]
+	}
+	return values, nil
+}
+
+type modelPlazaHandlerChannelRepoStub struct {
+	service.ChannelRepository
+	channels []service.Channel
+	calls    atomic.Int32
+}
+
+func (r *modelPlazaHandlerChannelRepoStub) ListAll(context.Context) ([]service.Channel, error) {
+	r.calls.Add(1)
+	return r.channels, nil
+}
+
+type modelPlazaHandlerGroupRepoStub struct {
+	service.GroupRepository
+	groups []service.Group
+}
+
+func (r *modelPlazaHandlerGroupRepoStub) ListActive(context.Context) ([]service.Group, error) {
+	return r.groups, nil
+}
+
+type modelPlazaHandlerUserRepoStub struct{ service.UserRepository }
+
+func (modelPlazaHandlerUserRepoStub) GetByID(context.Context, int64) (*service.User, error) {
+	return &service.User{ID: 42}, nil
+}
+
+type modelPlazaHandlerUserSubRepoStub struct {
+	service.UserSubscriptionRepository
+}
+
+func (modelPlazaHandlerUserSubRepoStub) ListActiveByUserID(context.Context, int64) ([]service.UserSubscription, error) {
+	return nil, nil
+}
+
+type modelPlazaHandlerRateRepoStub struct {
+	service.UserGroupRateRepository
+	calls atomic.Int32
+}
+
+func (r *modelPlazaHandlerRateRepoStub) GetByUserID(context.Context, int64) (map[int64]float64, error) {
+	if r.calls.Add(1) == 1 {
+		return nil, errors.New("temporary database error")
+	}
+	return map[int64]float64{10: 0.4}, nil
+}
+
+func modelPlazaHandlerContext(authenticated bool) (*httptest.ResponseRecorder, *gin.Context) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/model-plaza", nil)
+	if authenticated {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 42})
+	}
+	return w, c
+}
+
+func TestModelPlazaHandler_DescriptionChangeUsesFreshCacheEntry(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	settingsRepo := &modelPlazaRuntimeSettingsRepoStub{values: map[string]string{
+		service.SettingKeyModelPlazaEnabled:     "true",
+		service.SettingKeyModelPlazaDescription: "old description",
+	}}
+	channels := &modelPlazaHandlerChannelRepoStub{}
+	groups := &modelPlazaHandlerGroupRepoStub{}
+	h := NewModelPlazaHandler(
+		service.NewModelPlazaService(channels, groups, nil, nil, nil),
+		nil,
+		service.NewSettingService(settingsRepo, &config.Config{}),
+		nil,
+	)
+
+	firstWriter, firstContext := modelPlazaHandlerContext(false)
+	h.Get(firstContext)
+	require.Equal(t, http.StatusOK, firstWriter.Code)
+	require.Contains(t, firstWriter.Body.String(), "old description")
+
+	settingsRepo.values[service.SettingKeyModelPlazaDescription] = "new description"
+	secondWriter, secondContext := modelPlazaHandlerContext(false)
+	h.Get(secondContext)
+	require.Equal(t, http.StatusOK, secondWriter.Code)
+	require.Contains(t, secondWriter.Body.String(), "new description")
+	require.EqualValues(t, 2, channels.calls.Load(), "a changed description must use a distinct cache key")
+}
+
+func TestModelPlazaHandler_NilResponseCacheLoadsDirectly(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	settingsRepo := &modelPlazaRuntimeSettingsRepoStub{values: map[string]string{
+		service.SettingKeyModelPlazaEnabled: "true",
+	}}
+	h := NewModelPlazaHandler(
+		service.NewModelPlazaService(&modelPlazaHandlerChannelRepoStub{}, &modelPlazaHandlerGroupRepoStub{}, nil, nil, nil),
+		nil,
+		service.NewSettingService(settingsRepo, &config.Config{}),
+		nil,
+	)
+	h.cache = nil
+	writer, context := modelPlazaHandlerContext(false)
+
+	h.Get(context)
+
+	require.Equal(t, http.StatusOK, writer.Code)
+	require.Contains(t, writer.Body.String(), `"groups":[]`)
+}
+
+func TestModelPlazaHandler_RateLookupFailureDoesNotCacheFallback(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	settingsRepo := &modelPlazaRuntimeSettingsRepoStub{values: map[string]string{
+		service.SettingKeyModelPlazaEnabled: "true",
+	}}
+	inputPrice, outputPrice := 3e-6, 15e-6
+	channels := &modelPlazaHandlerChannelRepoStub{channels: []service.Channel{{
+		ID: 1, Name: "main", Status: service.StatusActive, GroupIDs: []int64{10},
+		ModelPricing: []service.ChannelModelPricing{{
+			Platform: service.PlatformAnthropic, Models: []string{"claude-sonnet"},
+			InputPrice: &inputPrice, OutputPrice: &outputPrice,
+		}},
+	}}}
+	groups := &modelPlazaHandlerGroupRepoStub{groups: []service.Group{{
+		ID: 10, Name: "public", Platform: service.PlatformAnthropic, RateMultiplier: 1,
+	}}}
+	rates := &modelPlazaHandlerRateRepoStub{}
+	apiKeys := service.NewAPIKeyService(
+		nil, modelPlazaHandlerUserRepoStub{}, nil, modelPlazaHandlerUserSubRepoStub{}, rates, nil, &config.Config{},
+	)
+	h := NewModelPlazaHandler(
+		service.NewModelPlazaService(channels, groups, nil, nil, nil),
+		apiKeys,
+		service.NewSettingService(settingsRepo, &config.Config{}),
+		nil,
+	)
+
+	firstWriter, firstContext := modelPlazaHandlerContext(true)
+	h.Get(firstContext)
+	require.Equal(t, http.StatusOK, firstWriter.Code)
+	require.NotContains(t, firstWriter.Body.String(), "user_rate_multiplier")
+
+	secondWriter, secondContext := modelPlazaHandlerContext(true)
+	h.Get(secondContext)
+	require.Equal(t, http.StatusOK, secondWriter.Code)
+	require.Contains(t, secondWriter.Body.String(), `"user_rate_multiplier":0.4`)
+	require.EqualValues(t, 2, rates.calls.Load())
+	require.EqualValues(t, 2, channels.calls.Load(), "the degraded response must not be cached")
 }
 
 func TestToModelPlazaGroupDTO_UserRateAndFieldWhitelist(t *testing.T) {

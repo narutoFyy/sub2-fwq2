@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -10,12 +11,11 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -24,9 +24,9 @@ import (
 )
 
 const (
-	modelPlazaCacheTTL         = 45 * time.Second
-	modelPlazaCacheMaxEntries  = 256
-	modelPlazaLoadTimeout      = 15 * time.Second
+	modelPlazaCacheTTL        = 45 * time.Second
+	modelPlazaCacheMaxEntries = 256
+	modelPlazaLoadTimeout     = 15 * time.Second
 )
 
 type modelPlazaCacheEntry struct {
@@ -309,6 +309,7 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		var allowedGroups map[int64]struct{}
 		var restrictPublicGroups bool
 		var userRates map[int64]float64
+		cacheable := true
 		if authed {
 			allowedGroups, restrictPublicGroups, err = h.apiKeyService.GetUserGroupVisibility(ctx, subject.UserID)
 			if err != nil {
@@ -353,12 +354,21 @@ func modelPlazaCacheKey(authed bool, userID int64, language, description string,
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	h := sha256.New()
-	h.Write([]byte(domain.NormalizeAcceptLanguage(language)))
-	h.Write([]byte{0})
-	h.Write([]byte(description))
+	writeString := func(value string) {
+		var length [8]byte
+		binary.BigEndian.PutUint64(length[:], uint64(len(value)))
+		_, _ = h.Write(length[:])
+		_, _ = h.Write([]byte(value))
+	}
+	writeString(domain.NormalizeAcceptLanguage(language))
+	writeString(description)
+	var count [8]byte
+	binary.BigEndian.PutUint64(count[:], uint64(len(ids)))
+	_, _ = h.Write(count[:])
 	for _, id := range ids {
-		h.Write([]byte{0})
-		h.Write([]byte(strconv.FormatInt(id, 10)))
+		var encodedID [8]byte
+		binary.BigEndian.PutUint64(encodedID[:], uint64(id))
+		_, _ = h.Write(encodedID[:])
 	}
 	identity := "anonymous"
 	if authed {

@@ -444,7 +444,6 @@ func (s *SubscriptionService) createSubscription(ctx context.Context, input *Ass
 	if err := s.userSubRepo.Create(ctx, sub); err != nil {
 		return nil, err
 	}
-	InvalidateModelPlazaCache()
 
 	// 重新获取完整订阅信息（包含关联）
 	return s.userSubRepo.GetByID(ctx, sub.ID)
@@ -550,16 +549,7 @@ func (s *SubscriptionService) assignSubscriptionWithReuse(ctx context.Context, i
 		return nil, false, err
 	}
 
-	// 失效订阅缓存
-	s.InvalidateSubCache(input.UserID, input.GroupID)
-	if s.billingCacheService != nil {
-		userID, groupID := input.UserID, input.GroupID
-		go func() {
-			cacheCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = s.billingCacheService.InvalidateSubscription(cacheCtx, userID, groupID)
-		}()
-	}
+	s.maybeInvalidateAssignmentCaches(input.UserID, input.GroupID, false)
 
 	return sub, false, nil
 }

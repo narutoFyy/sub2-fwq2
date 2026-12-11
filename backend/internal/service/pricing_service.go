@@ -708,6 +708,7 @@ func (s *PricingService) downloadPricingData() error {
 	s.localHash = syncHash
 	s.customFilesHash = customFilesHash
 	s.mu.Unlock()
+	InvalidateModelPlazaCache()
 
 	logger.LegacyPrintf("service.pricing", "[Pricing] Downloaded %d models successfully", len(data))
 	return nil

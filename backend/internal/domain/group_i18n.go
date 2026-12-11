@@ -44,10 +44,11 @@ func (m GroupI18n) LocalizeLanguage(language, name, description string) (string,
 
 // NormalizeAcceptLanguage returns a bounded cache-safe language tag using the
 // same preference rules as GroupI18n.Localize. The UI currently supports
-// English and Chinese, and Japanese remains supported for existing group
-// translations. Common exact regional forms are preserved. Other regions of
-// those languages fold to their primary language, while unsupported, malformed,
-// and oversized values fold to the default language (the empty string).
+// English, Chinese, and Japanese are the bounded language families used by
+// group translations. Common regional forms are preserved so exact
+// translations such as zh-CN and zh-TW can be used. Other regions fold to
+// their primary language. Unsupported, malformed, and oversized values fold
+// to the default language (the empty string).
 func NormalizeAcceptLanguage(acceptLanguage string) string {
 	if len(acceptLanguage) > maxAcceptLanguageLength {
 		return ""

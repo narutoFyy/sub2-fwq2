@@ -396,7 +396,6 @@ func (s *ChannelService) InvalidateCache() {
 
 func (s *ChannelService) invalidateCache() {
 	s.clearCache()
-	InvalidateModelPlazaCache()
 
 	// 主动重建缓存，确保 CRUD 后立即生效
 	if _, err := s.buildCache(context.Background()); err != nil {
@@ -412,6 +411,7 @@ func (s *ChannelService) invalidateCache() {
 func (s *ChannelService) clearCache() {
 	s.cache.Store((*channelCache)(nil))
 	s.cacheSF.Forget("channel_cache")
+	InvalidateModelPlazaCache()
 }
 
 func (s *ChannelService) notifyCacheUpdate() {
