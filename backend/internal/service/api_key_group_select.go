@@ -29,15 +29,16 @@ func SelectGroupForModel(candidates []*Group, model string) *Group {
 	}
 	model = strings.TrimSpace(model)
 	if model != "" {
-		if family := modelFamily(model); family != "" {
+		family := modelFamily(model)
+		if g := mostSpecificAdvertisedGroup(usable, model, family); g != nil {
+			return g
+		}
+		if family != "" {
 			if g := firstGroupAllowing(usable, model, func(g *Group) bool {
 				return hasCapabilityMetadata(g) && slices.Contains(groupModelFamilies(g), family)
 			}); g != nil {
 				return g
 			}
-		}
-		if g := mostSpecificAdvertisedGroup(usable, model); g != nil {
-			return g
 		}
 	}
 
@@ -79,11 +80,14 @@ func groupAdvertisesModel(group *Group, model string) bool {
 // mostSpecificAdvertisedGroup handles overlapping wildcard catalogs. A broad
 // gpt-* entry must not capture an image request before a gpt-image-* group has
 // a chance to route it. Ties preserve the configured candidate order.
-func mostSpecificAdvertisedGroup(groups []*Group, model string) *Group {
+func mostSpecificAdvertisedGroup(groups []*Group, model, family string) *Group {
 	var selected *Group
 	bestSpecificity := -1
 	for _, group := range groups {
 		if !groupAdvertisesModel(group, model) {
+			continue
+		}
+		if family != "" && hasCapabilityMetadata(group) && !slices.Contains(groupModelFamilies(group), family) {
 			continue
 		}
 		if group.ModelAllowlistEnabled() && !group.ModelAllowlist.Allows(model) {
