@@ -564,7 +564,8 @@
             :key="showEditModal ? 'edit' : createProvider"
             id="key-form-group"
             :aria-label="t('keys.groupLabel')"
-            v-model="formData.group_id"
+            :model-value="formData.group_id"
+            @update:model-value="handlePrimaryGroupChange"
             :options="formGroupOptions"
             :placeholder="t('keys.selectGroup')"
             :empty-text="t('common.noGroupsAvailable')"
@@ -610,6 +611,9 @@
         <fieldset v-if="formData.group_id !== null" class="space-y-2" data-test="extra-groups">
           <legend class="input-label">{{ t('keys.extraGroups.title') }}</legend>
           <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t('keys.extraGroups.hint') }}</p>
+          <p v-if="hasExtraGroupConflict" class="text-xs text-red-600 dark:text-red-400" data-test="extra-groups-conflict">
+            {{ t('keys.extraGroups.conflictWarning') }}
+          </p>
           <p v-if="extraGroupCandidates.length === 0" class="text-xs text-gray-400">
             {{ t('keys.extraGroups.empty') }}
           </p>
@@ -1296,6 +1300,7 @@ import { platformBadgeLightClass } from '@/utils/platformColors'
 import { KEY_GROUP_PROVIDERS, KEY_GROUP_PROVIDER_ICONS, getKeyGroupProvider, type KeyGroupProvider } from '@/utils/keyGroupProviders'
 import SkillPromptDialog from '@/features/image/SkillPromptDialog.vue'
 import { useImageCopy } from '@/features/image/copy'
+import { extraGroupOptions, hasSelectedGroupConflict, keepCompatibleExtraGroupIds } from './keyGroupCapabilities'
 import {
   CC_SWITCH_USAGE_SCRIPT,
   buildCcSwitchImportDeeplink,
@@ -1310,6 +1315,7 @@ const formatDateTimeLocal = (isoDate: string): string => {
 }
 
 interface GroupOption {
+  id: number
   value: number
   label: string
   description: string | null
@@ -1321,6 +1327,7 @@ interface GroupOption {
   peakRateMultiplier: number
   subscriptionType: SubscriptionType
   platform: GroupPlatform
+  model_families?: string[]
 }
 
 const appStore = useAppStore()
@@ -1582,6 +1589,7 @@ const onStatusFilterChange = (value: string | number | boolean | null) => {
 // Convert groups to Select options format with rate multiplier and subscription type
 const groupOptions = computed(() =>
   groups.value.map((group) => ({
+    id: group.id,
     value: group.id,
     label: group.name,
     description: group.description,
@@ -1592,7 +1600,8 @@ const groupOptions = computed(() =>
     peakEnd: group.peak_end,
     peakRateMultiplier: group.peak_rate_multiplier,
     subscriptionType: group.subscription_type,
-    platform: group.platform
+    platform: group.platform,
+    model_families: group.model_families
   }))
 )
 
@@ -1618,9 +1627,30 @@ const formGroupOptions = computed(() => showEditModal.value
 )
 
 // 可额外勾选的分组：所有分组里除去当前主分组（不限供应商，这正是多分组的用途）。
-const extraGroupCandidates = computed(() =>
-  groupOptions.value.filter((group) => group.value !== formData.value.group_id)
-)
+const extraGroupCandidates = computed(() => extraGroupOptions(
+  groupOptions.value,
+  formData.value.group_id,
+  formData.value.extra_group_ids
+))
+const hasExtraGroupConflict = computed(() => hasSelectedGroupConflict(
+  groupOptions.value,
+  formData.value.group_id,
+  formData.value.extra_group_ids
+))
+
+const handlePrimaryGroupChange = (value: string | number | boolean | null) => {
+  const groupId = typeof value === 'number'
+    ? value
+    : typeof value === 'string' && value !== ''
+      ? Number(value)
+      : null
+  formData.value.group_id = groupId
+  formData.value.extra_group_ids = keepCompatibleExtraGroupIds(
+    groupOptions.value,
+    groupId,
+    formData.value.extra_group_ids
+  )
+}
 
 /** 新手引导里建密钥：Codex / Claude Code 预选对应供应商；生图预选第一个能生图的分组所在的供应商。 */
 const guidedCreateProvider = (): KeyGroupProvider | null => {
@@ -1662,6 +1692,7 @@ const selectCreateProvider = (provider: KeyGroupProvider) => {
   if (createProvider.value === provider) return
   createProvider.value = provider
   formData.value.group_id = null
+  formData.value.extra_group_ids = []
 }
 
 // Also handles groups arriving after the create dialog has already opened.
@@ -2049,7 +2080,10 @@ const handleSubmit = async () => {
     closeModals()
     loadApiKeys()
   } catch (error: any) {
-    const errorMsg = error.response?.data?.detail || t('keys.failedToSave')
+    const reason = error.response?.data?.reason ?? error.reason
+    const errorMsg = reason === 'API_KEY_GROUP_MODEL_CONFLICT'
+      ? t('keys.extraGroups.conflictError')
+      : error.response?.data?.detail || error.response?.data?.message || t('keys.failedToSave')
     appStore.showError(errorMsg)
     // Don't advance tour on error
   } finally {

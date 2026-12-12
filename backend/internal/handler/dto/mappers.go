@@ -186,6 +186,8 @@ func groupFromServiceBase(g *service.Group) Group {
 		Description:                     g.Description,
 		I18n:                            g.I18n,
 		Platform:                        g.Platform,
+		RoutableModels:                  append([]string(nil), g.RoutableModels...),
+		ModelFamilies:                   append([]string(nil), g.ModelFamilies...),
 		RateMultiplier:                  g.RateMultiplier,
 		IsExclusive:                     g.IsExclusive,
 		Status:                          g.Status,

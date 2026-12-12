@@ -42,6 +42,8 @@ type PlazaGroup struct {
 	Name               string
 	Description        string
 	I18n               GroupI18n
+	ModelAllowlist     GroupModelAllowlist
+	CapabilityModels   []string
 	Platform           string
 	SubscriptionType   string
 	RateMultiplier     float64
@@ -115,11 +117,83 @@ type PlazaGroupModelLister interface {
 	ListGroupModelIDs(ctx context.Context, g *Group) []string
 }
 
+// PlazaGroupModelBatchLister prepares all account-derived models in one read
+// before ListGroupsFiltered asks for individual group model IDs.
+type PlazaGroupModelBatchLister interface {
+	PrepareGroupModelIDs(ctx context.Context, groups []Group)
+}
+
 // ListGroupsWithModelFallback 同 ListGroups；渠道未提供任何模型的非 Composite 分组
 // 改由 lister 从账号配置推导模型，定价走同一条计费阶梯（官方价 × 分组倍率）。
 // 推导出的模型若既无实收价也无官方价则不展示，避免列出无法计费的默认模型。
 func (s *ModelPlazaService) ListGroupsWithModelFallback(ctx context.Context, lister PlazaGroupModelLister) ([]PlazaGroup, error) {
 	return s.ListGroupsFiltered(ctx, lister, nil)
+}
+
+// ListGroupModelCapabilities builds the group to model-family catalog without
+// running pricing synthesis. Channel models and account-derived models are
+// collected in one batched read, including groups whose models have no price.
+func (s *ModelPlazaService) ListGroupModelCapabilities(ctx context.Context, lister PlazaGroupModelLister) (map[int64]GroupModelCapabilities, error) {
+	channels, err := s.channelRepo.ListAll(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list channels: %w", err)
+	}
+	groups, err := s.groupRepo.ListActive(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list active groups: %w", err)
+	}
+	if batchLister, ok := lister.(PlazaGroupModelBatchLister); ok {
+		batchLister.PrepareGroupModelIDs(ctx, groups)
+	}
+
+	groupByID := make(map[int64]*Group, len(groups))
+	modelsByGroup := make(map[int64][]string, len(groups))
+	for i := range groups {
+		groupByID[groups[i].ID] = &groups[i]
+	}
+	for i := range channels {
+		channel := &channels[i]
+		if channel.Status != StatusActive {
+			continue
+		}
+		channel.normalizeBillingModelSource()
+		for _, supported := range channel.SupportedModels() {
+			for _, groupID := range channel.GroupIDs {
+				group := groupByID[groupID]
+				if group == nil {
+					continue
+				}
+				if group.Platform == PlatformComposite {
+					if isConcreteRequestPlatform(supported.Platform) {
+						modelsByGroup[groupID] = append(modelsByGroup[groupID], supported.Name)
+					}
+				} else if supported.Platform == group.Platform {
+					modelsByGroup[groupID] = append(modelsByGroup[groupID], supported.Name)
+				}
+			}
+		}
+	}
+
+	capabilities := make(map[int64]GroupModelCapabilities, len(groups))
+	for i := range groups {
+		group := &groups[i]
+		models := append([]string(nil), modelsByGroup[group.ID]...)
+		if group.DefaultMappedModel != "" {
+			models = append(models, group.DefaultMappedModel)
+		}
+		if lister != nil && group.Platform != PlatformComposite {
+			models = append(models, lister.ListGroupModelIDs(ctx, group)...)
+		}
+		models = uniqueSortedModelNames(models)
+		if group.ModelAllowlist.Enabled {
+			models = group.ModelAllowlist.FilterForListing(models)
+		}
+		capabilities[group.ID] = GroupModelCapabilities{
+			Models:   models,
+			Families: ModelFamiliesForModels(models, group.Platform),
+		}
+	}
+	return capabilities, nil
 }
 
 // ListGroupsFiltered 同 ListGroupsWithModelFallback，并跳过 hidden 里的分组：管理员选择
@@ -132,6 +206,9 @@ func (s *ModelPlazaService) ListGroupsFiltered(ctx context.Context, lister Plaza
 	groups, err := s.groupRepo.ListActive(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list active groups: %w", err)
+	}
+	if batchLister, ok := lister.(PlazaGroupModelBatchLister); ok {
+		batchLister.PrepareGroupModelIDs(ctx, groups)
 	}
 
 	sort.SliceStable(channels, func(i, j int) bool {
@@ -148,6 +225,8 @@ func (s *ModelPlazaService) ListGroupsFiltered(ctx context.Context, lister Plaza
 			Name:                      g.Name,
 			Description:               g.Description,
 			I18n:                      g.I18n,
+			ModelAllowlist:            g.ModelAllowlist,
+			CapabilityModels:          groupModelCapabilityNames(g),
 			Platform:                  g.Platform,
 			SubscriptionType:          g.SubscriptionType,
 			RateMultiplier:            g.RateMultiplier,
@@ -243,7 +322,9 @@ func (s *ModelPlazaService) ListGroupsFiltered(ctx context.Context, lister Plaza
 		for j := range pg.Models {
 			s.fillDisplayPricing(ctx, &pg.Models[j], g)
 			pg.Models[j].OfficialPricing = s.lookupOfficialPricing(ctx, pg.Models[j].Name, officialMemo)
+			pg.CapabilityModels = append(pg.CapabilityModels, pg.Models[j].Name)
 		}
+		pg.CapabilityModels = uniqueSortedModelNames(pg.CapabilityModels)
 		if derived {
 			pg.Models = dropUnpricedPlazaModels(pg.Models)
 			if len(pg.Models) == 0 {
@@ -260,6 +341,36 @@ func (s *ModelPlazaService) ListGroupsFiltered(ctx context.Context, lister Plaza
 		return out[i].Name < out[j].Name
 	})
 	return out, nil
+}
+
+func groupModelCapabilityNames(group *Group) []string {
+	if group == nil {
+		return nil
+	}
+	models := make([]string, 0)
+	if group.ModelAllowlist.Enabled {
+		models = append(models, group.ModelAllowlist.Models...)
+	}
+	return uniqueSortedModelNames(models)
+}
+
+func uniqueSortedModelNames(models []string) []string {
+	seen := make(map[string]struct{}, len(models))
+	result := make([]string, 0, len(models))
+	for _, model := range models {
+		model = strings.TrimSpace(model)
+		if model == "" {
+			continue
+		}
+		key := strings.ToLower(model)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		result = append(result, model)
+	}
+	sort.Strings(result)
+	return result
 }
 
 // plazaModelsFromIDs 把推导出的模型 ID 去重、去空白后转成广场条目（平台取分组平台）。

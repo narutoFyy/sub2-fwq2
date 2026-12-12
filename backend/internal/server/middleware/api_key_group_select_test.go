@@ -17,16 +17,19 @@ import (
 )
 
 func multiGroupTestRouter(t *testing.T, extras []*service.Group) (*gin.Engine, *int64) {
+	return multiGroupTestRouterWithPrimary(t, &service.Group{ID: 1, Name: "claude", Platform: service.PlatformAnthropic, Status: service.StatusActive, Hydrated: true}, extras)
+}
+
+func multiGroupTestRouterWithPrimary(t *testing.T, primary *service.Group, extras []*service.Group) (*gin.Engine, *int64) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
-	claude := &service.Group{ID: 1, Name: "claude", Platform: service.PlatformAnthropic, Status: service.StatusActive, Hydrated: true}
 	user := &service.User{ID: 7, Role: service.RoleUser, Status: service.StatusActive, Balance: 10, Concurrency: 3}
 	apiKey := &service.APIKey{
 		ID: 100, UserID: user.ID, Key: "multi-key", Status: service.StatusActive,
-		User: user, Group: claude, ExtraGroups: extras,
+		User: user, Group: primary, ExtraGroups: extras,
 	}
-	apiKey.GroupID = &claude.ID
+	apiKey.GroupID = &primary.ID
 	for _, g := range extras {
 		apiKey.ExtraGroupIDs = append(apiKey.ExtraGroupIDs, g.ID)
 	}
@@ -55,6 +58,35 @@ func multiGroupTestRouter(t *testing.T, extras []*service.Group) (*gin.Engine, *
 	r.GET("/v1/models", handler)
 	r.POST("/v1beta/models/:modelAction", handler)
 	return r, &seen
+}
+
+func TestAPIKeyAuthRoutesOpenAIPlatformGroupsByEffectiveModelFamily(t *testing.T) {
+	gpt := &service.Group{
+		ID: 16, Name: "GPT", Platform: service.PlatformOpenAI, Status: service.StatusActive, Hydrated: true,
+		RoutableModels: []string{"gpt-6.3-astra"}, ModelFamilies: []string{"openai-chat"},
+	}
+	image := &service.Group{
+		ID: 45, Name: "Image", Platform: service.PlatformOpenAI, Status: service.StatusActive, Hydrated: true,
+		RoutableModels: []string{"gpt-image-2.6"}, ModelFamilies: []string{"openai-image"},
+	}
+	gemini := &service.Group{
+		ID: 61, Name: "Gemini", Platform: service.PlatformOpenAI, Status: service.StatusActive, Hydrated: true,
+		RoutableModels: []string{"gemini-4-carbon"}, ModelFamilies: []string{"gemini"},
+	}
+	r, seen := multiGroupTestRouterWithPrimary(t, gpt, []*service.Group{image, gemini})
+
+	for _, tc := range []struct {
+		model string
+		group int64
+	}{
+		{model: "gpt-6.3-astra", group: 16},
+		{model: "gpt-image-2.6-flare", group: 45},
+		{model: "gemini-4-carbon", group: 61},
+	} {
+		w := doMultiGroupRequest(r, http.MethodPost, "/v1/chat/completions", `{"model":"`+tc.model+`"}`)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.Equal(t, tc.group, *seen, tc.model)
+	}
 }
 
 func doMultiGroupRequest(r *gin.Engine, method, path, body string) *httptest.ResponseRecorder {

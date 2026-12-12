@@ -1640,6 +1640,50 @@ func (s *GatewayService) ListSchedulableGroupModels(ctx context.Context, groupID
 	return nil, false
 }
 
+// ListSchedulableModelsByGroup fetches schedulable accounts once and derives
+// account-mapped models for every active group. Plaza catalog refreshes use
+// this batch path to avoid one account query per group.
+func (s *GatewayService) ListSchedulableModelsByGroup(ctx context.Context, groups []Group) (map[int64][]string, error) {
+	if s == nil || s.accountRepo == nil {
+		return nil, nil
+	}
+	accounts, err := s.accountRepo.ListSchedulable(ctx)
+	if err != nil {
+		return nil, err
+	}
+	accountsByGroup := make(map[int64][]Account)
+	for i := range accounts {
+		for _, groupID := range accounts[i].GroupIDs {
+			accountsByGroup[groupID] = append(accountsByGroup[groupID], accounts[i])
+		}
+	}
+
+	modelsByGroup := make(map[int64][]string)
+	for i := range groups {
+		group := &groups[i]
+		if group.Platform == PlatformComposite {
+			continue
+		}
+		groupAccounts := accountsByGroup[group.ID]
+		if len(groupAccounts) == 0 {
+			continue
+		}
+		matchedPlatform := false
+		for j := range groupAccounts {
+			if groupAccounts[j].Platform == group.Platform || mixedListingAccountAllowed(group.Platform, &groupAccounts[j]) {
+				matchedPlatform = true
+				break
+			}
+		}
+		if !matchedPlatform {
+			continue
+		}
+		models, _ := modelsFromSchedulableAccounts(groupAccounts, group.Platform)
+		modelsByGroup[group.ID] = models
+	}
+	return modelsByGroup, nil
+}
+
 func modelsFromSchedulableAccounts(accounts []Account, platform string) ([]string, bool) {
 	// Filter by platform if specified. Mixed scheduling (a gemini group routing
 	// to antigravity accounts) is honoured here as well, so the advertised list

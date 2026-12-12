@@ -112,8 +112,10 @@ export default {
     noGroupFound: 'No groups found',
     extraGroups: {
       title: 'Also use other groups (optional)',
-      hint: 'When checked, this key can call the models of these groups too: each request picks a group by model name (gpt-* goes to your OpenAI group, claude-* to your Claude group). The group above is the primary one; model names that cannot be recognised use it.',
-      empty: 'No other groups available',
+      hint: 'Requests route by each group’s available model families. Different families can share a key, while a key can use only one group per family. Unrecognized model names use the primary group.',
+      empty: 'No other non-conflicting groups available',
+      conflictWarning: 'This legacy key has groups from the same model family. Uncheck conflicting groups before saving.',
+      conflictError: 'The selected groups serve overlapping model families. Keep only one group for each model family.',
       selected: '{count} extra selected',
       more: '+{count} groups',
       moreTitle: 'Also bound: {names}'

@@ -43,6 +43,31 @@ func TestSelectGroupForModel(t *testing.T) {
 		require.EqualValues(t, 3, pick([]*Group{claude, gpt2, gpt}, "gpt-5"))
 	})
 
+	t.Run("同一数据库平台按有效模型族和精确模型路由", func(t *testing.T) {
+		gpt := capabilityGroup(16, PlatformOpenAI, "GPT", "gpt-*")
+		image := capabilityGroup(45, PlatformOpenAI, "Image", "gpt-image-2.6")
+		gemini := capabilityGroup(61, PlatformOpenAI, "Gemini", "gemini-4-carbon")
+		groups := []*Group{gpt, image, gemini}
+		require.Equal(t, []string{"openai-chat"}, gpt.ModelFamilies)
+		require.Equal(t, []string{"openai-image"}, image.ModelFamilies)
+		require.EqualValues(t, 16, pick(groups, "gpt-6.3-astra"))
+		require.EqualValues(t, 45, pick(groups, "gpt-image-2.6-flare"))
+		require.EqualValues(t, 61, pick(groups, "gemini-4-carbon"))
+	})
+
+	t.Run("不同模型族路由到对应附加分组", func(t *testing.T) {
+		groups := []*Group{
+			capabilityGroup(16, PlatformOpenAI, "GPT", "gpt-6.3-astra"),
+			capabilityGroup(20, PlatformAnthropic, "Claude", "claude-opus-5-5"),
+			capabilityGroup(29, PlatformGrok, "Grok", "grok-4.6"),
+			capabilityGroup(74, PlatformMiniMax, "MiniMax", "MiniMax-M3"),
+		}
+		require.EqualValues(t, 16, pick(groups, "gpt-6.3-astra"))
+		require.EqualValues(t, 20, pick(groups, "claude-opus-5-5"))
+		require.EqualValues(t, 29, pick(groups, "grok-4.6"))
+		require.EqualValues(t, 74, pick(groups, "MiniMax-M3"))
+	})
+
 	t.Run("同平台分组被白名单挡住时让给放行的那个", func(t *testing.T) {
 		strict := selTestGroup(7, PlatformOpenAI)
 		strict.ModelAllowlist = GroupModelAllowlist{Enabled: true, Models: []string{"gpt-4o"}}
@@ -94,7 +119,8 @@ func TestAPIKeyAuthSnapshotExtraGroupsRoundtrip(t *testing.T) {
 	apiKey.ExtraGroupIDs = []int64{61, 62}
 	apiKey.ExtraGroups = []*Group{
 		{ID: 61, Name: "claude-pool", Platform: PlatformAnthropic, Status: StatusActive, Hydrated: true, RateMultiplier: 1.5, ForceOpenAIUltrafast: true, RequirePrivacySet: true,
-			ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{"claude-*"}}},
+			ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{"claude-*"}},
+			RoutableModels: []string{"claude-opus-5-5"}, ModelFamilies: []string{"claude"}},
 		{ID: 62, Name: "grok-pool", Platform: PlatformGrok, Status: StatusActive, Hydrated: true, ProfitControlEnabled: true, ProfitMinMargin: 0.3},
 	}
 
@@ -118,6 +144,8 @@ func TestAPIKeyAuthSnapshotExtraGroupsRoundtrip(t *testing.T) {
 	require.True(t, got.ExtraGroups[0].RequirePrivacySet)
 	require.InDelta(t, 1.5, got.ExtraGroups[0].RateMultiplier, 1e-12)
 	require.True(t, got.ExtraGroups[0].ModelAllowlist.Enabled)
+	require.Equal(t, []string{"claude-*", "claude-opus-5-5"}, got.ExtraGroups[0].RoutableModels)
+	require.Equal(t, []string{"claude"}, got.ExtraGroups[0].ModelFamilies)
 	require.True(t, got.ExtraGroups[1].ProfitControlEnabled)
 	require.InDelta(t, 0.3, got.ExtraGroups[1].ProfitMinMargin, 1e-12)
 	// 主分组不受影响

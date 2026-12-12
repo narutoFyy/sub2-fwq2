@@ -170,6 +170,15 @@ func NewModelPlazaHandler(
 	}
 	cacheHandle.SetOnInvalidate(cache.invalidate)
 	service.RegisterModelPlazaCache(cacheHandle)
+	if apiKeyService != nil && plazaService != nil {
+		apiKeyService.SetGroupModelCapabilitiesLoader(func(ctx context.Context) (map[int64]service.GroupModelCapabilities, error) {
+			groups, err := plazaService.ListGroupModelCapabilities(ctx, &plazaGatewayModelLister{gatewayService: gatewayService})
+			if err != nil {
+				return nil, err
+			}
+			return groups, nil
+		})
+	}
 	h := &ModelPlazaHandler{
 		plazaService:   plazaService,
 		apiKeyService:  apiKeyService,
@@ -177,7 +186,7 @@ func NewModelPlazaHandler(
 		cache:          cache,
 	}
 	if gatewayService != nil {
-		h.modelLister = plazaGatewayModelLister{gatewayService: gatewayService}
+		h.modelLister = &plazaGatewayModelLister{gatewayService: gatewayService}
 	}
 	return h
 }
@@ -187,13 +196,17 @@ func NewModelPlazaHandler(
 // 分组平台没有可调度账号时返回 nil，广场不展示该分组。
 type plazaGatewayModelLister struct {
 	gatewayService *service.GatewayService
+	mu             sync.RWMutex
+	modelsByGroup  map[int64][]string
 }
 
-func (l plazaGatewayModelLister) ListGroupModelIDs(ctx context.Context, g *service.Group) []string {
+func (l *plazaGatewayModelLister) ListGroupModelIDs(_ context.Context, g *service.Group) []string {
 	if g == nil || l.gatewayService == nil {
 		return nil
 	}
-	available, schedulable := l.gatewayService.ListSchedulableGroupModels(ctx, g.ID, g.Platform)
+	l.mu.RLock()
+	available, schedulable := l.modelsByGroup[g.ID]
+	l.mu.RUnlock()
 	if !schedulable {
 		return nil
 	}
@@ -202,6 +215,20 @@ func (l plazaGatewayModelLister) ListGroupModelIDs(ctx context.Context, g *servi
 		models = g.ModelAllowlist.FilterForListing(models)
 	}
 	return models
+}
+
+func (l *plazaGatewayModelLister) PrepareGroupModelIDs(ctx context.Context, groups []service.Group) {
+	if l == nil || l.gatewayService == nil {
+		return
+	}
+	models, err := l.gatewayService.ListSchedulableModelsByGroup(ctx, groups)
+	l.mu.Lock()
+	if err != nil {
+		l.modelsByGroup = nil
+	} else {
+		l.modelsByGroup = models
+	}
+	l.mu.Unlock()
 }
 
 // modelPlazaOfficialPricing 官方参考价（USD per token，与计费目录同源）。

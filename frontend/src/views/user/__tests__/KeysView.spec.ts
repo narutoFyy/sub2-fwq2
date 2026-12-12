@@ -627,6 +627,60 @@ describe('user KeysView column settings', () => {
     describe('multi-group keys', () => {
       const extraBoxes = (wrapper: VueWrapper) => wrapper.findAll<HTMLInputElement>('[data-test="extra-group-checkbox"]')
 
+      const capabilityGroups = [
+        { id: 15, name: 'GPT welfare', platform: 'openai', model_families: ['openai-chat'], rate_multiplier: 1, subscription_type: 'standard' },
+        { id: 16, name: 'GPT Pro', platform: 'openai', model_families: ['openai-chat'], rate_multiplier: 1, subscription_type: 'standard' },
+        { id: 55, name: 'GPT clean', platform: 'openai', model_families: ['openai-chat'], rate_multiplier: 1, subscription_type: 'standard' },
+        { id: 45, name: 'Image', platform: 'openai', model_families: ['openai-image'], rate_multiplier: 1, subscription_type: 'standard' },
+        { id: 59, name: 'Image 4K', platform: 'openai', model_families: ['openai-image'], rate_multiplier: 1, subscription_type: 'standard' },
+        { id: 61, name: 'Gemini Ultra', platform: 'openai', model_families: ['gemini'], rate_multiplier: 1, subscription_type: 'standard' },
+        { id: 20, name: 'Claude', platform: 'anthropic', model_families: ['claude'], rate_multiplier: 1, subscription_type: 'standard' }
+      ]
+
+      it('hides same-family GPT groups while keeping image, Gemini, and Claude choices', async () => {
+        getAvailableGroups.mockResolvedValue(capabilityGroups)
+        const wrapper = await openCreate()
+        await chooseProvider(wrapper, 'openai')
+        await groupSelect(wrapper).vm.$emit('update:modelValue', 16)
+        await nextTick()
+        const ids = extraBoxes(wrapper).map((box) => Number(box.element.value))
+        expect(ids).toEqual([45, 59, 61, 20])
+      })
+
+      it('hides a conflicting image option when selected and restores it when unchecked', async () => {
+        getAvailableGroups.mockResolvedValue(capabilityGroups)
+        const wrapper = await openCreate()
+        await chooseProvider(wrapper, 'openai')
+        await groupSelect(wrapper).vm.$emit('update:modelValue', 16)
+        await nextTick()
+        const checkbox = (id: number) => extraBoxes(wrapper).find((box) => Number(box.element.value) === id)!
+        await checkbox(45).setValue(true)
+        expect(extraBoxes(wrapper).map((box) => Number(box.element.value))).toEqual([45, 61, 20])
+        await checkbox(45).setValue(false)
+        expect(extraBoxes(wrapper).map((box) => Number(box.element.value))).toContain(59)
+      })
+
+      it('drops extras that conflict with a newly selected primary group', async () => {
+        getAvailableGroups.mockResolvedValue(capabilityGroups)
+        const key: ApiKey = { ...createApiKey(), group_id: 15, group_ids: [15, 16, 45] }
+        listKeys.mockResolvedValueOnce({ items: [key], total: 1, page: 1, page_size: 20, pages: 1 })
+        const wrapper = await mountView()
+        await getButtonByText(wrapper, 'common.edit').trigger('click')
+        await groupSelect(wrapper).vm.$emit('update:modelValue', 16)
+        await nextTick()
+        expect(extraBoxes(wrapper).filter((box) => box.element.checked).map((box) => Number(box.element.value))).toEqual([45])
+      })
+
+      it('shows legacy conflicting selections and asks the user to remove one', async () => {
+        getAvailableGroups.mockResolvedValue(capabilityGroups)
+        const key: ApiKey = { ...createApiKey(), group_id: 15, group_ids: [15, 16, 45] }
+        listKeys.mockResolvedValueOnce({ items: [key], total: 1, page: 1, page_size: 20, pages: 1 })
+        const wrapper = await mountView()
+        await getButtonByText(wrapper, 'common.edit').trigger('click')
+        expect(extraBoxes(wrapper).filter((box) => box.element.checked).map((box) => Number(box.element.value))).toEqual([16, 45])
+        expect(wrapper.get('[data-test="extra-groups-conflict"]').text()).toContain('keys.extraGroups.conflictWarning')
+      })
+
       it('hides the extra group picker until a primary group is chosen, then lists every other group', async () => {
         const wrapper = await openCreate()
         expect(wrapper.find('[data-test="extra-groups"]').exists()).toBe(false)

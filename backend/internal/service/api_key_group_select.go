@@ -1,5 +1,10 @@
 package service
 
+import (
+	"slices"
+	"strings"
+)
+
 // SelectGroupForModel 在一把 Key 绑定的多个分组里，为本次请求的模型选一个分组。
 //
 // candidates 的第一个是主分组，其余是附加分组，顺序即优先级。规则：
@@ -22,6 +27,19 @@ func SelectGroupForModel(candidates []*Group, model string) *Group {
 	if len(usable) == 1 {
 		return usable[0]
 	}
+	model = strings.TrimSpace(model)
+	if model != "" {
+		if family := modelFamily(model); family != "" {
+			if g := firstGroupAllowing(usable, model, func(g *Group) bool {
+				return hasCapabilityMetadata(g) && slices.Contains(groupModelFamilies(g), family)
+			}); g != nil {
+				return g
+			}
+		}
+		if g := mostSpecificAdvertisedGroup(usable, model); g != nil {
+			return g
+		}
+	}
 
 	platform, ok := DetectModelPlatform(model)
 	if !ok {
@@ -43,6 +61,55 @@ func SelectGroupForModel(candidates []*Group, model string) *Group {
 		return g
 	}
 	return nil
+}
+
+func hasCapabilityMetadata(group *Group) bool {
+	return group != nil && (len(group.RoutableModels) > 0 || len(group.ModelFamilies) > 0)
+}
+
+func groupAdvertisesModel(group *Group, model string) bool {
+	for _, candidate := range group.RoutableModels {
+		if groupAllowlistPatternMatches(candidate, model) {
+			return true
+		}
+	}
+	return false
+}
+
+// mostSpecificAdvertisedGroup handles overlapping wildcard catalogs. A broad
+// gpt-* entry must not capture an image request before a gpt-image-* group has
+// a chance to route it. Ties preserve the configured candidate order.
+func mostSpecificAdvertisedGroup(groups []*Group, model string) *Group {
+	var selected *Group
+	bestSpecificity := -1
+	for _, group := range groups {
+		if !groupAdvertisesModel(group, model) {
+			continue
+		}
+		if group.ModelAllowlistEnabled() && !group.ModelAllowlist.Allows(model) {
+			continue
+		}
+		specificity := groupModelMatchSpecificity(group, model)
+		if specificity > bestSpecificity {
+			selected = group
+			bestSpecificity = specificity
+		}
+	}
+	return selected
+}
+
+func groupModelMatchSpecificity(group *Group, model string) int {
+	best := 0
+	for _, pattern := range group.RoutableModels {
+		if !groupAllowlistPatternMatches(pattern, model) {
+			continue
+		}
+		specificity := len(strings.ReplaceAll(strings.TrimSpace(pattern), "*", ""))
+		if specificity > best {
+			best = specificity
+		}
+	}
+	return best
 }
 
 func firstGroupAllowing(groups []*Group, model string, match func(*Group) bool) *Group {

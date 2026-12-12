@@ -14,7 +14,7 @@ import (
 	"github.com/dgraph-io/ristretto"
 )
 
-const apiKeyAuthSnapshotVersion = 29 // v29: fork extra groups plus upstream ultrafast and privacy projections
+const apiKeyAuthSnapshotVersion = 30 // v30: model-family routing metadata for multi-group keys
 
 type apiKeyAuthCacheConfig struct {
 	l1Size        int
@@ -378,6 +378,12 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		}
 		// 查询失败时不记录分组，checkRPM 会回退到 DB 查询
 	}
+	groups := make([]*Group, 0, 1+len(apiKey.ExtraGroups))
+	if apiKey.Group != nil {
+		groups = append(groups, apiKey.Group)
+	}
+	groups = append(groups, apiKey.ExtraGroups...)
+	s.enrichGroupsWithModelCapabilities(ctx, groups)
 	snapshot.Group = authGroupSnapshotFromGroup(apiKey.Group)
 	snapshot.ExtraGroupIDs = apiKey.ExtraGroupIDs
 	for _, g := range apiKey.ExtraGroups {
@@ -493,6 +499,8 @@ func authGroupSnapshotFromGroup(g *Group) *APIKeyAuthGroupSnapshot {
 		DefaultMappedModel:              g.DefaultMappedModel,
 		MessagesDispatchModelConfig:     g.MessagesDispatchModelConfig,
 		ModelAllowlist:                  g.ModelAllowlist,
+		RoutableModels:                  append([]string(nil), g.RoutableModels...),
+		ModelFamilies:                   append([]string(nil), g.ModelFamilies...),
 		CodexModelsManifestConfig:       g.CodexModelsManifestConfig,
 		RPMLimit:                        g.RPMLimit,
 		MaxReasoningEffort:              g.MaxReasoningEffort,
@@ -562,6 +570,8 @@ func groupFromAuthGroupSnapshot(sn *APIKeyAuthGroupSnapshot) *Group {
 		DefaultMappedModel:              sn.DefaultMappedModel,
 		MessagesDispatchModelConfig:     sn.MessagesDispatchModelConfig,
 		ModelAllowlist:                  sn.ModelAllowlist,
+		RoutableModels:                  append([]string(nil), sn.RoutableModels...),
+		ModelFamilies:                   append([]string(nil), sn.ModelFamilies...),
 		CodexModelsManifestConfig:       sn.CodexModelsManifestConfig,
 		RPMLimit:                        sn.RPMLimit,
 		MaxReasoningEffort:              sn.MaxReasoningEffort,

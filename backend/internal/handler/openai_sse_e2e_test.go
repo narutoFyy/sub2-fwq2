@@ -1172,10 +1172,10 @@ func TestOpenAISSEE2E_ChatKeepaliveFailoverExhaustedPreservesRateLimitExceeded(t
 	}
 
 	modes := []struct {
-		name        string
-		acc1SSE     bool
-		acc2SSE     bool
-		reqPayload  string
+		name       string
+		acc1SSE    bool
+		acc2SSE    bool
+		reqPayload string
 	}{
 		{
 			name:       "http_429_rate_limit_exceeded",

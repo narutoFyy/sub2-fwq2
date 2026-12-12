@@ -321,6 +321,7 @@ type APIKeyService struct {
 	authInvalidationFailures  atomic.Uint64
 	lastUsedTouchL1           sync.Map // keyID -> nextAllowedAt(time.Time)
 	lastUsedTouchSF           singleflight.Group
+	groupModelCapabilities    atomic.Pointer[groupModelCapabilitiesCache]
 }
 
 type APIKeyAuthLookupMetrics struct {
@@ -1123,11 +1124,14 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 
 	// 过滤出用户有权限的分组
 	availableGroups := make([]Group, 0)
+	groupPointers := make([]*Group, 0, len(allGroups))
 	for _, group := range allGroups {
 		if s.canUserBindGroupInternal(user, &group, subscribedGroupIDs) {
 			availableGroups = append(availableGroups, group)
+			groupPointers = append(groupPointers, &availableGroups[len(availableGroups)-1])
 		}
 	}
+	s.enrichGroupsWithModelCapabilities(ctx, groupPointers)
 
 	return availableGroups, nil
 }
@@ -1289,6 +1293,7 @@ func (s *APIKeyService) resolveBindableGroups(ctx context.Context, user *User, g
 	if len(ordered) > MaxAPIKeyGroups {
 		return nil, nil, infraerrors.BadRequest("API_KEY_TOO_MANY_GROUPS", fmt.Sprintf("an API key can bind at most %d groups", MaxAPIKeyGroups))
 	}
+	groups := make([]*Group, 0, len(ordered))
 	for _, id := range ordered {
 		group, err := s.groupRepo.GetByID(ctx, id)
 		if err != nil {
@@ -1296,6 +1301,24 @@ func (s *APIKeyService) resolveBindableGroups(ctx context.Context, user *User, g
 		}
 		if !s.canUserBindGroup(ctx, user, group) {
 			return nil, nil, ErrGroupNotAllowed
+		}
+		groups = append(groups, group)
+	}
+	s.enrichGroupsWithModelCapabilities(ctx, groups)
+	for i := 0; i < len(groups); i++ {
+		for j := i + 1; j < len(groups); j++ {
+			if family, conflict := GroupModelConflict(groups[i], groups[j]); conflict {
+				return nil, nil, infraerrors.BadRequest(
+					"API_KEY_GROUP_MODEL_CONFLICT",
+					fmt.Sprintf("groups %q and %q both include model family %q; choose one group for this model family", groups[i].Name, groups[j].Name, family),
+				).WithMetadata(map[string]string{
+					"first_group_id":   strconv.FormatInt(groups[i].ID, 10),
+					"first_group_name": groups[i].Name,
+					"second_group_id":  strconv.FormatInt(groups[j].ID, 10),
+					"second_group_name": groups[j].Name,
+					"model_family":      family,
+				})
+			}
 		}
 	}
 	primary := ordered[0]

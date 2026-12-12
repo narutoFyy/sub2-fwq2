@@ -20,6 +20,26 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 )
 
+func (s *adminServiceImpl) invalidateAccountModelGroups(ctx context.Context, groupIDSets ...[]int64) {
+	InvalidateModelPlazaCache()
+	if s.authCacheInvalidator == nil {
+		return
+	}
+	seen := make(map[int64]struct{})
+	for _, groupIDs := range groupIDSets {
+		for _, groupID := range groupIDs {
+			if groupID <= 0 {
+				continue
+			}
+			if _, ok := seen[groupID]; ok {
+				continue
+			}
+			seen[groupID] = struct{}{}
+			s.authCacheInvalidator.InvalidateAuthCacheByGroupID(ctx, groupID)
+		}
+	}
+}
+
 // Account management implementations
 func (s *adminServiceImpl) ListAccounts(ctx context.Context, page, pageSize int, platform, accountType, status, search string, groupID int64, privacyMode string, sortBy, sortOrder string) ([]Account, int64, error) {
 	if groupID > 0 {
@@ -570,7 +590,8 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 			return nil, err
 		}
 	}
-	InvalidateModelPlazaCache()
+	groupIDs = append([]int64(nil), groupIDs...)
+	AfterAccountCommit(ctx, func(committedCtx context.Context) { s.invalidateAccountModelGroups(committedCtx, groupIDs) })
 
 	AfterAccountCommit(ctx, func(_ context.Context) {
 		// OAuth 账号：创建后异步设置隐私。
@@ -981,7 +1002,15 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			return nil, err
 		}
 	}
-	InvalidateModelPlazaCache()
+	newGroupIDs := []int64(nil)
+	if input.GroupIDs != nil {
+		newGroupIDs = *input.GroupIDs
+	}
+	oldGroupIDs := append([]int64(nil), account.GroupIDs...)
+	newGroupIDs = append([]int64(nil), newGroupIDs...)
+	AfterAccountCommit(ctx, func(committedCtx context.Context) {
+		s.invalidateAccountModelGroups(committedCtx, oldGroupIDs, newGroupIDs)
+	})
 
 	// 重新查询以确保返回完整数据（包括正确的 Proxy 关联对象）
 	updated, err := s.accountRepo.GetByID(ctx, id)
@@ -1005,11 +1034,11 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	delete(updates, OllamaCloudUsageSnapshotExtraKey)
 	delete(updates, OpenCodeGoUsageAutoRefreshExtraKey)
 	delete(updates, OpenCodeGoUsageSnapshotExtraKey)
+	account, err := s.accountRepo.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
 	if _, exists := updates[openAILongContextBillingEnabledKey]; exists {
-		account, err := s.accountRepo.GetByID(ctx, id)
-		if err != nil {
-			return err
-		}
 		if err := ValidateOpenAILongContextBillingExtra(account.Platform, updates); err != nil {
 			return err
 		}
@@ -1020,7 +1049,8 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	if err := s.accountRepo.UpdateExtra(ctx, id, updates); err != nil {
 		return err
 	}
-	InvalidateModelPlazaCache()
+	groupIDs := append([]int64(nil), account.GroupIDs...)
+	AfterAccountCommit(ctx, func(committedCtx context.Context) { s.invalidateAccountModelGroups(committedCtx, groupIDs) })
 	return nil
 }
 
@@ -1074,7 +1104,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 
 	// 预取所有目标账号，供凭据守卫/代理守卫/混合渠道检查共用，避免多次 DB 查询。
 	var cachedTargets []*Account
-	if len(input.Credentials) > 0 || input.ProxyID != nil || needMixedChannelCheck || openAISettings.any() || input.ProbeEnabled != nil || input.RateMultiplier != nil {
+	if len(input.Credentials) > 0 || input.ProxyID != nil || needMixedChannelCheck || openAISettings.any() || input.ProbeEnabled != nil || input.RateMultiplier != nil || input.Status != "" || input.Schedulable != nil || input.GroupIDs != nil {
 		loaded, err := s.accountRepo.GetByIDs(ctx, input.AccountIDs)
 		if err != nil {
 			return nil, err
@@ -1253,7 +1283,16 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	if _, err := s.accountRepo.BulkUpdate(ctx, input.AccountIDs, repoUpdates); err != nil {
 		return nil, err
 	}
-	InvalidateModelPlazaCache()
+	oldGroupIDs := make([]int64, 0)
+	for _, account := range cachedTargets {
+		if account != nil {
+			oldGroupIDs = append(oldGroupIDs, account.GroupIDs...)
+		}
+	}
+	newGroupIDs := []int64(nil)
+	if input.GroupIDs != nil {
+		newGroupIDs = *input.GroupIDs
+	}
 
 	// 将 proxy 变更传播到每个目标账号的 spark 影子账号
 	if repoUpdates.ProxyID != nil {
@@ -1288,7 +1327,8 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		result.SuccessIDs = append(result.SuccessIDs, accountID)
 		result.Results = append(result.Results, entry)
 	}
-	InvalidateModelPlazaCache()
+	oldGroupIDs = append(oldGroupIDs, newGroupIDs...)
+	AfterAccountCommit(ctx, func(committedCtx context.Context) { s.invalidateAccountModelGroups(committedCtx, oldGroupIDs) })
 
 	return result, nil
 }
@@ -1368,6 +1408,10 @@ func (s *adminServiceImpl) resolveBulkUpdateTargetIDs(ctx context.Context, filte
 }
 
 func (s *adminServiceImpl) DeleteAccount(ctx context.Context, id int64) error {
+	account, err := s.accountRepo.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
 	// 级联删除 spark 影子账号（先删影子，再删母账号）
 	shadows, err := s.accountRepo.ListShadowsByParent(ctx, id)
 	if err != nil {
@@ -1381,7 +1425,12 @@ func (s *adminServiceImpl) DeleteAccount(ctx context.Context, id int64) error {
 	if err := s.accountRepo.Delete(ctx, id); err != nil {
 		return err
 	}
-	InvalidateModelPlazaCache()
+	groupIDs := append([]int64(nil), account.GroupIDs...)
+	for _, shadow := range shadows {
+		groupIDs = append(groupIDs, shadow.GroupIDs...)
+	}
+	groupIDs = append([]int64(nil), groupIDs...)
+	AfterAccountCommit(ctx, func(committedCtx context.Context) { s.invalidateAccountModelGroups(committedCtx, groupIDs) })
 	return nil
 }
 
@@ -1395,6 +1444,10 @@ func (s *adminServiceImpl) RefreshAccountCredentials(ctx context.Context, id int
 }
 
 func (s *adminServiceImpl) ClearAccountError(ctx context.Context, id int64) (*Account, error) {
+	account, err := s.accountRepo.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.accountRepo.ClearError(ctx, id); err != nil {
 		return nil, err
 	}
@@ -1410,12 +1463,9 @@ func (s *adminServiceImpl) ClearAccountError(ctx context.Context, id int64) (*Ac
 	if err := s.accountRepo.ClearTempUnschedulable(ctx, id); err != nil {
 		return nil, err
 	}
-	AfterAccountCommit(ctx, func(context.Context) { InvalidateModelPlazaCache() })
-	account, err := s.accountRepo.GetByID(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	AfterAccountCommit(ctx, func(context.Context) {
+	groupIDs := append([]int64(nil), account.GroupIDs...)
+	AfterAccountCommit(ctx, func(committedCtx context.Context) {
+		s.invalidateAccountModelGroups(committedCtx, groupIDs)
 		if s.runtimeBlocker != nil {
 			s.runtimeBlocker.ClearAccountSchedulingBlock(id)
 		}
@@ -1424,22 +1474,33 @@ func (s *adminServiceImpl) ClearAccountError(ctx context.Context, id int64) (*Ac
 }
 
 func (s *adminServiceImpl) SetAccountError(ctx context.Context, id int64, errorMsg string) error {
+	account, err := s.accountRepo.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
 	if err := s.accountRepo.SetError(ctx, id, errorMsg); err != nil {
 		return err
 	}
-	AfterAccountCommit(ctx, func(context.Context) { InvalidateModelPlazaCache() })
+	var groupIDs []int64
+	groupIDs = append([]int64(nil), account.GroupIDs...)
+	AfterAccountCommit(ctx, func(committedCtx context.Context) { s.invalidateAccountModelGroups(committedCtx, groupIDs) })
 	return nil
 }
 
 func (s *adminServiceImpl) SetAccountSchedulable(ctx context.Context, id int64, schedulable bool) (*Account, error) {
+	account, err := s.accountRepo.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.accountRepo.SetSchedulable(ctx, id, schedulable); err != nil {
 		return nil, err
 	}
-	AfterAccountCommit(ctx, func(context.Context) { InvalidateModelPlazaCache() })
 	updated, err := s.accountRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
+	groupIDs := append(append([]int64(nil), account.GroupIDs...), updated.GroupIDs...)
+	AfterAccountCommit(ctx, func(committedCtx context.Context) { s.invalidateAccountModelGroups(committedCtx, groupIDs) })
 	return updated, nil
 }
 
@@ -1576,7 +1637,8 @@ func (s *adminServiceImpl) CreateShadow(ctx context.Context, parentID int64, opt
 		}
 		shadow.GroupIDs = groupIDs
 	}
-	InvalidateModelPlazaCache()
+	groupIDs = append([]int64(nil), groupIDs...)
+	AfterAccountCommit(ctx, func(committedCtx context.Context) { s.invalidateAccountModelGroups(committedCtx, groupIDs) })
 
 	return shadow, nil
 }

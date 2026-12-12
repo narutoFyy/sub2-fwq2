@@ -112,8 +112,10 @@ export default {
     noGroupFound: '未找到匹配的分组',
     extraGroups: {
       title: '同时使用其他分组（可选）',
-      hint: '勾选后，这把密钥可以同时调用这些分组的模型：请求会按模型名自动选分组（如 gpt-* 走 OpenAI 分组、claude-* 走 Claude 分组）。上面选的是主分组，无法识别的模型名默认走主分组。',
-      empty: '没有其他可选分组',
+      hint: '主分组与附加分组按实际可用模型族自动路由。不同模型族可以共用一把密钥；相同模型族只能选择一个分组。无法识别的模型名默认走主分组。',
+      empty: '没有其他不冲突的可选分组',
+      conflictWarning: '这把旧密钥包含相同模型族的分组，请取消勾选冲突项后保存。',
+      conflictError: '所选分组包含相同模型族，请每个模型族只保留一个分组。',
       selected: '已额外选择 {count} 个',
       more: '+{count} 个分组',
       moreTitle: '同时绑定：{names}'

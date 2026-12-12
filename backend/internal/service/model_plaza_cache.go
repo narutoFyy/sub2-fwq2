@@ -43,6 +43,7 @@ func RegisterModelPlazaCache(cache *ModelPlazaCache) {
 // InvalidateModelPlazaCache is safe to call from mutation services that are
 // assembled independently of the HTTP handler.
 func InvalidateModelPlazaCache() {
+	InvalidateGroupModelCapabilitiesCache()
 	if cache := activeModelPlazaCache.Load(); cache != nil {
 		cache.Invalidate()
 	}
