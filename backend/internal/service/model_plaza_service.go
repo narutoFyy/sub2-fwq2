@@ -42,8 +42,6 @@ type PlazaGroup struct {
 	Name               string
 	Description        string
 	I18n               GroupI18n
-	ModelAllowlist     GroupModelAllowlist
-	CapabilityModels   []string
 	Platform           string
 	SubscriptionType   string
 	RateMultiplier     float64
@@ -120,7 +118,7 @@ type PlazaGroupModelLister interface {
 // PlazaGroupModelBatchLister prepares all account-derived models in one read
 // before ListGroupsFiltered asks for individual group model IDs.
 type PlazaGroupModelBatchLister interface {
-	PrepareGroupModelIDs(ctx context.Context, groups []Group)
+	PrepareGroupModelIDs(ctx context.Context, groups []Group) (PlazaGroupModelLister, error)
 }
 
 // ListGroupsWithModelFallback 同 ListGroups；渠道未提供任何模型的非 Composite 分组
@@ -143,7 +141,10 @@ func (s *ModelPlazaService) ListGroupModelCapabilities(ctx context.Context, list
 		return nil, fmt.Errorf("list active groups: %w", err)
 	}
 	if batchLister, ok := lister.(PlazaGroupModelBatchLister); ok {
-		batchLister.PrepareGroupModelIDs(ctx, groups)
+		lister, err = batchLister.PrepareGroupModelIDs(ctx, groups)
+		if err != nil {
+			return nil, fmt.Errorf("prepare group model catalog: %w", err)
+		}
 	}
 
 	groupByID := make(map[int64]*Group, len(groups))
@@ -178,11 +179,14 @@ func (s *ModelPlazaService) ListGroupModelCapabilities(ctx context.Context, list
 	for i := range groups {
 		group := &groups[i]
 		models := append([]string(nil), modelsByGroup[group.ID]...)
+		if len(models) == 0 && lister != nil && group.Platform != PlatformComposite {
+			models = append(models, lister.ListGroupModelIDs(ctx, group)...)
+		}
 		if group.DefaultMappedModel != "" {
 			models = append(models, group.DefaultMappedModel)
 		}
-		if lister != nil && group.Platform != PlatformComposite {
-			models = append(models, lister.ListGroupModelIDs(ctx, group)...)
+		if len(models) == 0 && group.ModelAllowlist.Enabled {
+			models = append(models, group.ModelAllowlist.Models...)
 		}
 		models = uniqueSortedModelNames(models)
 		if group.ModelAllowlist.Enabled {
@@ -208,7 +212,10 @@ func (s *ModelPlazaService) ListGroupsFiltered(ctx context.Context, lister Plaza
 		return nil, fmt.Errorf("list active groups: %w", err)
 	}
 	if batchLister, ok := lister.(PlazaGroupModelBatchLister); ok {
-		batchLister.PrepareGroupModelIDs(ctx, groups)
+		lister, err = batchLister.PrepareGroupModelIDs(ctx, groups)
+		if err != nil {
+			return nil, fmt.Errorf("prepare group model catalog: %w", err)
+		}
 	}
 
 	sort.SliceStable(channels, func(i, j int) bool {
@@ -225,8 +232,6 @@ func (s *ModelPlazaService) ListGroupsFiltered(ctx context.Context, lister Plaza
 			Name:                      g.Name,
 			Description:               g.Description,
 			I18n:                      g.I18n,
-			ModelAllowlist:            g.ModelAllowlist,
-			CapabilityModels:          groupModelCapabilityNames(g),
 			Platform:                  g.Platform,
 			SubscriptionType:          g.SubscriptionType,
 			RateMultiplier:            g.RateMultiplier,
@@ -322,9 +327,7 @@ func (s *ModelPlazaService) ListGroupsFiltered(ctx context.Context, lister Plaza
 		for j := range pg.Models {
 			s.fillDisplayPricing(ctx, &pg.Models[j], g)
 			pg.Models[j].OfficialPricing = s.lookupOfficialPricing(ctx, pg.Models[j].Name, officialMemo)
-			pg.CapabilityModels = append(pg.CapabilityModels, pg.Models[j].Name)
 		}
-		pg.CapabilityModels = uniqueSortedModelNames(pg.CapabilityModels)
 		if derived {
 			pg.Models = dropUnpricedPlazaModels(pg.Models)
 			if len(pg.Models) == 0 {
@@ -341,17 +344,6 @@ func (s *ModelPlazaService) ListGroupsFiltered(ctx context.Context, lister Plaza
 		return out[i].Name < out[j].Name
 	})
 	return out, nil
-}
-
-func groupModelCapabilityNames(group *Group) []string {
-	if group == nil {
-		return nil
-	}
-	models := make([]string, 0)
-	if group.ModelAllowlist.Enabled {
-		models = append(models, group.ModelAllowlist.Models...)
-	}
-	return uniqueSortedModelNames(models)
 }
 
 func uniqueSortedModelNames(models []string) []string {

@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -15,6 +16,36 @@ type visibilityUserRepo struct {
 	UserRepository
 	user *User
 	err  error
+}
+
+func TestGetAvailableGroupsEnrichesEveryExpandedSliceElement(t *testing.T) {
+	groups := make([]Group, 12)
+	capabilities := make(map[int64]GroupModelCapabilities, len(groups))
+	for i := range groups {
+		id := int64(i + 1)
+		groups[i] = Group{ID: id, Platform: PlatformOpenAI, Status: StatusActive}
+		capabilities[id] = GroupModelCapabilities{
+			Models:   []string{fmt.Sprintf("gpt-%d", id)},
+			Families: []string{"openai-chat"},
+		}
+	}
+	svc := &APIKeyService{
+		userRepo:    &visibilityUserRepo{user: &User{ID: 7}},
+		userSubRepo: &visibilitySubRepo{},
+		groupRepo:   &visibilityGroupRepo{groups: groups},
+	}
+	svc.SetGroupModelCapabilitiesLoader(func(context.Context) (map[int64]GroupModelCapabilities, error) {
+		return capabilities, nil
+	})
+	t.Cleanup(func() { activeGroupModelCapabilitiesCache.Store(nil) })
+
+	available, err := svc.GetAvailableGroups(context.Background(), 7)
+	require.NoError(t, err)
+	require.Len(t, available, len(groups))
+	for _, group := range available {
+		require.Equal(t, []string{fmt.Sprintf("gpt-%d", group.ID)}, group.RoutableModels, "group %d lost its models after slice growth", group.ID)
+		require.Equal(t, []string{"openai-chat"}, group.ModelFamilies, "group %d lost its model family after slice growth", group.ID)
+	}
 }
 
 func (r *visibilityUserRepo) GetByID(context.Context, int64) (*User, error) { return r.user, r.err }

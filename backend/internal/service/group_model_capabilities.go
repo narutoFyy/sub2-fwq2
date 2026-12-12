@@ -56,6 +56,9 @@ func (c *groupModelCapabilitiesCache) invalidate() {
 }
 
 func (c *groupModelCapabilitiesCache) get(ctx context.Context) (map[int64]GroupModelCapabilities, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if c == nil || c.loader == nil {
 		return nil, nil
 	}
@@ -132,23 +135,17 @@ func InvalidateGroupModelCapabilitiesCache() {
 	}
 }
 
-func (s *APIKeyService) loadGroupModelCapabilities(ctx context.Context) map[int64]GroupModelCapabilities {
-	if s == nil {
-		return nil
+func (s *APIKeyService) enrichGroupsWithModelCapabilities(ctx context.Context, groups []*Group) error {
+	var capabilities map[int64]GroupModelCapabilities
+	if s != nil {
+		if cache := s.groupModelCapabilities.Load(); cache != nil {
+			loaded, err := cache.get(ctx)
+			if err != nil {
+				return err
+			}
+			capabilities = loaded
+		}
 	}
-	cache := s.groupModelCapabilities.Load()
-	if cache == nil {
-		return nil
-	}
-	groups, err := cache.get(ctx)
-	if err != nil {
-		return nil
-	}
-	return groups
-}
-
-func (s *APIKeyService) enrichGroupsWithModelCapabilities(ctx context.Context, groups []*Group) {
-	capabilities := s.loadGroupModelCapabilities(ctx)
 	for _, group := range groups {
 		if group == nil {
 			continue
@@ -159,6 +156,19 @@ func (s *APIKeyService) enrichGroupsWithModelCapabilities(ctx context.Context, g
 			applyGroupModelCapabilities(group, localGroupModelCapabilities(group))
 		}
 	}
+	return nil
+}
+
+func (s *APIKeyService) enrichAPIKeyGroups(ctx context.Context, apiKey *APIKey) error {
+	if apiKey == nil {
+		return nil
+	}
+	groups := make([]*Group, 0, 1+len(apiKey.ExtraGroups))
+	if apiKey.Group != nil {
+		groups = append(groups, apiKey.Group)
+	}
+	groups = append(groups, apiKey.ExtraGroups...)
+	return s.enrichGroupsWithModelCapabilities(ctx, groups)
 }
 
 func applyGroupModelCapabilities(group *Group, capabilities GroupModelCapabilities) {

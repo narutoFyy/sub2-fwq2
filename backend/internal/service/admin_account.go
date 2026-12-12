@@ -1463,14 +1463,18 @@ func (s *adminServiceImpl) ClearAccountError(ctx context.Context, id int64) (*Ac
 	if err := s.accountRepo.ClearTempUnschedulable(ctx, id); err != nil {
 		return nil, err
 	}
-	groupIDs := append([]int64(nil), account.GroupIDs...)
+	updated, err := s.accountRepo.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	groupIDs := append(append([]int64(nil), account.GroupIDs...), updated.GroupIDs...)
 	AfterAccountCommit(ctx, func(committedCtx context.Context) {
 		s.invalidateAccountModelGroups(committedCtx, groupIDs)
 		if s.runtimeBlocker != nil {
 			s.runtimeBlocker.ClearAccountSchedulingBlock(id)
 		}
 	})
-	return account, nil
+	return updated, nil
 }
 
 func (s *adminServiceImpl) SetAccountError(ctx context.Context, id int64, errorMsg string) error {

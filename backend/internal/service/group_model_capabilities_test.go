@@ -4,6 +4,9 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -42,12 +45,28 @@ func TestGroupModelCapabilitiesCacheHitExpiryAndInvalidation(t *testing.T) {
 	require.EqualValues(t, 3, loads.Load())
 }
 
+func TestGroupModelCapabilitiesCacheSkipsLoadForCanceledContext(t *testing.T) {
+	var loads atomic.Int32
+	cache := newGroupModelCapabilitiesCache(func(context.Context) (map[int64]GroupModelCapabilities, error) {
+		loads.Add(1)
+		return map[int64]GroupModelCapabilities{}, nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	groups, err := cache.get(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, groups)
+	require.Zero(t, loads.Load())
+}
+
 type capabilityGroupModelLister struct{ modelsByGroup map[int64][]string }
 
 func (l capabilityGroupModelLister) ListGroupModelIDs(_ context.Context, group *Group) []string {
 	return l.modelsByGroup[group.ID]
 }
-func (l capabilityGroupModelLister) PrepareGroupModelIDs(context.Context, []Group) {}
+func (l capabilityGroupModelLister) PrepareGroupModelIDs(context.Context, []Group) (PlazaGroupModelLister, error) {
+	return l, nil
+}
 
 func TestListGroupModelCapabilitiesIncludesUnpricedAndDerivedModels(t *testing.T) {
 	groups := []Group{
@@ -85,6 +104,104 @@ func TestListGroupModelCapabilitiesRespectsGroupModelAllowlist(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"gpt-6.3-astra"}, capabilities[15].Models)
 	require.Equal(t, []string{"openai-chat"}, capabilities[15].Families)
+}
+
+func TestListGroupModelCapabilitiesDoesNotMergeAccountDefaultsIntoChannelFamilies(t *testing.T) {
+	groups := []Group{{ID: 45, Platform: PlatformOpenAI}, {ID: 61, Platform: PlatformOpenAI}}
+	channels := []Channel{
+		plazaPricedChannel(1, "image", []int64{45}, PlatformOpenAI, "gpt-image-2.6"),
+		plazaPricedChannel(2, "gemini", []int64{61}, PlatformOpenAI, "gemini-4-carbon"),
+	}
+	lister := capabilityGroupModelLister{modelsByGroup: map[int64][]string{
+		45: {"gpt-5.6-sol", "o3-mini"},
+		61: {"gpt-5.6-sol", "o3-mini"},
+	}}
+	capabilities, err := newPlazaService(channels, groups, nil).ListGroupModelCapabilities(context.Background(), lister)
+	require.NoError(t, err)
+	require.Equal(t, []string{"openai-image"}, capabilities[45].Families)
+	require.Equal(t, []string{"gemini"}, capabilities[61].Families)
+	require.Equal(t, []string{"gpt-image-2.6"}, capabilities[45].Models)
+	require.Equal(t, []string{"gemini-4-carbon"}, capabilities[61].Models)
+}
+
+type failingCapabilityBatchLister struct{ err error }
+
+func (l failingCapabilityBatchLister) ListGroupModelIDs(context.Context, *Group) []string { return nil }
+func (l failingCapabilityBatchLister) PrepareGroupModelIDs(context.Context, []Group) (PlazaGroupModelLister, error) {
+	return nil, l.err
+}
+
+func TestListGroupModelCapabilitiesReturnsAccountBatchError(t *testing.T) {
+	failure := errors.New("accounts database unavailable")
+	service := newPlazaService(nil, []Group{{ID: 45, Platform: PlatformOpenAI}}, nil)
+	capabilities, err := service.ListGroupModelCapabilities(context.Background(), failingCapabilityBatchLister{err: failure})
+	require.ErrorIs(t, err, failure)
+	require.Nil(t, capabilities)
+}
+
+type concurrentCapabilitySnapshotLister struct{ calls atomic.Int64 }
+
+type concurrentCapabilityChannelRepo struct{ ChannelRepository }
+
+func (concurrentCapabilityChannelRepo) ListAll(context.Context) ([]Channel, error) { return nil, nil }
+
+type concurrentCapabilityGroupRepo struct {
+	GroupRepository
+	groups []Group
+}
+
+func (r concurrentCapabilityGroupRepo) ListActive(context.Context) ([]Group, error) {
+	return append([]Group(nil), r.groups...), nil
+}
+
+func (l *concurrentCapabilitySnapshotLister) PrepareGroupModelIDs(context.Context, []Group) (PlazaGroupModelLister, error) {
+	call := l.calls.Add(1)
+	return capabilityGroupModelLister{modelsByGroup: map[int64][]string{
+		1: {fmt.Sprintf("gpt-%d", call)},
+	}}, nil
+}
+
+func (l *concurrentCapabilitySnapshotLister) ListGroupModelIDs(context.Context, *Group) []string {
+	return nil
+}
+
+func TestListGroupModelCapabilitiesConcurrentCallsUseIndependentSnapshots(t *testing.T) {
+	service := &ModelPlazaService{
+		channelRepo: concurrentCapabilityChannelRepo{},
+		groupRepo:   concurrentCapabilityGroupRepo{groups: []Group{{ID: 1, Platform: PlatformOpenAI}}},
+	}
+	lister := &concurrentCapabilitySnapshotLister{}
+	const callers = 16
+	var wait sync.WaitGroup
+	errCh := make(chan error, callers)
+	models := make(chan string, callers)
+	for range callers {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			capabilities, err := service.ListGroupModelCapabilities(context.Background(), lister)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if len(capabilities[1].Models) != 1 {
+				errCh <- fmt.Errorf("expected one model in independent snapshot, got %v", capabilities[1].Models)
+				return
+			}
+			models <- capabilities[1].Models[0]
+		}()
+	}
+	wait.Wait()
+	close(errCh)
+	for err := range errCh {
+		require.NoError(t, err)
+	}
+	close(models)
+	seen := make(map[string]struct{}, callers)
+	for model := range models {
+		seen[model] = struct{}{}
+	}
+	require.Len(t, seen, callers, "each call must retain its own prepared account model snapshot")
 }
 
 func capabilityGroup(id int64, platform, name string, models ...string) *Group {
@@ -182,9 +299,16 @@ func (r modelCapabilityGroupRepo) GetByID(_ context.Context, id int64) (*Group, 
 type modelCapabilityKeyRepo struct {
 	APIKeyRepository
 	key       *APIKey
+	byKey     *APIKey
 	created   *APIKey
 	updated   *APIKey
 	updateErr error
+}
+
+func (r *modelCapabilityKeyRepo) GetByKeyForAuth(context.Context, string) (*APIKey, error) {
+	copy := *r.byKey
+	copy.ExtraGroupIDs = append([]int64(nil), r.byKey.ExtraGroupIDs...)
+	return &copy, nil
 }
 
 func (r *modelCapabilityKeyRepo) GetByID(context.Context, int64) (*APIKey, error) {
@@ -272,4 +396,41 @@ func TestAPIKeyUpdateRejectsOldConflictsButAllowsCleaningThem(t *testing.T) {
 	require.NotNil(t, updated)
 	require.Equal(t, []int64{45}, updated.ExtraGroupIDs)
 	require.NotNil(t, repo.updated)
+}
+
+func TestGetByKeyWithoutAuthCacheEnrichesGroupsForModelRouting(t *testing.T) {
+	gpt := &Group{ID: 16, Name: "GPT", Platform: PlatformOpenAI, Status: StatusActive}
+	image := &Group{ID: 45, Name: "Image", Platform: PlatformOpenAI, Status: StatusActive}
+	gemini := &Group{ID: 61, Name: "Gemini", Platform: PlatformOpenAI, Status: StatusActive}
+	user := &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: 10}
+	primaryID := gpt.ID
+	key := &APIKey{
+		ID: 22, UserID: user.ID, Key: "sk-multigroup-cache-disabled", Status: StatusActive,
+		GroupID: &primaryID, Group: gpt, ExtraGroupIDs: []int64{image.ID, gemini.ID},
+		ExtraGroups: []*Group{image, gemini}, User: user,
+	}
+	repo := &modelCapabilityKeyRepo{byKey: key}
+	svc := NewAPIKeyService(repo, nil, nil, nil, nil, nil, &config.Config{})
+	var loads atomic.Int32
+	svc.SetGroupModelCapabilitiesLoader(func(context.Context) (map[int64]GroupModelCapabilities, error) {
+		if loads.Add(1) == 1 {
+			return nil, errors.New("temporary account catalog database error")
+		}
+		return map[int64]GroupModelCapabilities{
+			16: {Models: []string{"gpt-*"}, Families: []string{"openai-chat"}},
+			45: {Models: []string{"gpt-image-2.6"}, Families: []string{"openai-image"}},
+			61: {Models: []string{"gemini-4-carbon"}, Families: []string{"gemini"}},
+		}, nil
+	})
+	t.Cleanup(func() { activeGroupModelCapabilitiesCache.Store(nil) })
+
+	_, err := svc.GetByKey(context.Background(), key.Key)
+	require.ErrorContains(t, err, "temporary account catalog database error")
+	got, err := svc.GetByKey(context.Background(), key.Key)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, loads.Load(), "failed capability loads must not cache incomplete auth snapshots")
+	candidates := append([]*Group{got.Group}, got.ExtraGroups...)
+	require.EqualValues(t, 16, SelectGroupForModel(candidates, "gpt-6.3-astra").ID)
+	require.EqualValues(t, 45, SelectGroupForModel(candidates, "gpt-image-2.6-flare").ID)
+	require.EqualValues(t, 61, SelectGroupForModel(candidates, "gemini-4-carbon").ID)
 }

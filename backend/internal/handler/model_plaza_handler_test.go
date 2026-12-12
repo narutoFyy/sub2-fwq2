@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -449,7 +451,13 @@ type modelPlazaHandlerChannelRepoStub struct {
 
 func (r *modelPlazaHandlerChannelRepoStub) ListAll(context.Context) ([]service.Channel, error) {
 	r.calls.Add(1)
-	return r.channels, nil
+	channels := make([]service.Channel, len(r.channels))
+	copy(channels, r.channels)
+	for i := range channels {
+		channels[i].GroupIDs = append([]int64(nil), channels[i].GroupIDs...)
+		channels[i].ModelPricing = append([]service.ChannelModelPricing(nil), channels[i].ModelPricing...)
+	}
+	return channels, nil
 }
 
 type modelPlazaHandlerGroupRepoStub struct {
@@ -478,6 +486,40 @@ func (modelPlazaHandlerUserSubRepoStub) ListActiveByUserID(context.Context, int6
 type modelPlazaHandlerRateRepoStub struct {
 	service.UserGroupRateRepository
 	calls atomic.Int32
+}
+
+type modelPlazaSchedulableAccountsRepo struct {
+	service.AccountRepository
+	mu       sync.Mutex
+	calls    int
+	failNext int
+	err      error
+	accounts []service.Account
+}
+
+func (r *modelPlazaSchedulableAccountsRepo) ListSchedulable(context.Context) ([]service.Account, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls++
+	if r.failNext > 0 {
+		r.failNext--
+		return nil, r.err
+	}
+	return append([]service.Account(nil), r.accounts...), nil
+}
+
+func (r *modelPlazaSchedulableAccountsRepo) callCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
+
+func modelPlazaGatewayService(repo service.AccountRepository) *service.GatewayService {
+	return service.NewGatewayService(
+		repo,
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+	)
 }
 
 func (r *modelPlazaHandlerRateRepoStub) GetByUserID(context.Context, int64) (map[int64]float64, error) {
@@ -583,6 +625,90 @@ func TestModelPlazaHandler_RateLookupFailureDoesNotCacheFallback(t *testing.T) {
 	require.Contains(t, secondWriter.Body.String(), `"user_rate_multiplier":0.4`)
 	require.EqualValues(t, 2, rates.calls.Load())
 	require.EqualValues(t, 2, channels.calls.Load(), "the degraded response must not be cached")
+}
+
+func TestModelPlazaHandler_ConcurrentGetsUseIndependentModelSnapshots(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	settingsRepo := &modelPlazaRuntimeSettingsRepoStub{values: map[string]string{
+		service.SettingKeyModelPlazaEnabled: "true",
+	}}
+	channels := &modelPlazaHandlerChannelRepoStub{channels: []service.Channel{{
+		ID: 1, Name: "catalog", Status: service.StatusActive, GroupIDs: []int64{45},
+		ModelPricing: []service.ChannelModelPricing{{
+			Platform: service.PlatformOpenAI, Models: []string{"gpt-image-2.6"},
+		}},
+	}}}
+	groups := &modelPlazaHandlerGroupRepoStub{groups: []service.Group{{
+		ID: 45, Name: "Image", Platform: service.PlatformOpenAI, RateMultiplier: 1,
+	}}}
+	accounts := &modelPlazaSchedulableAccountsRepo{accounts: []service.Account{{
+		ID: 1, Platform: service.PlatformOpenAI, GroupIDs: []int64{45},
+	}}}
+	h := NewModelPlazaHandler(
+		service.NewModelPlazaService(channels, groups, nil, nil, nil), nil,
+		service.NewSettingService(settingsRepo, &config.Config{}),
+		modelPlazaGatewayService(accounts),
+	)
+	// Disable the response cache so each request independently prepares its own
+	// account model snapshot while sharing only the immutable gateway service.
+	h.cache = nil
+
+	const requests = 12
+	var wait sync.WaitGroup
+	errCh := make(chan error, requests)
+	for i := range requests {
+		wait.Add(1)
+		go func(i int) {
+			defer wait.Done()
+			writer, ctx := modelPlazaHandlerContext(false)
+			ctx.Request.Header.Set("Accept-Language", fmt.Sprintf("en-US,en;q=0.%d", i+1))
+			h.Get(ctx)
+			if writer.Code != http.StatusOK || !strings.Contains(writer.Body.String(), "gpt-image-2.6") {
+				errCh <- fmt.Errorf("request %d returned status %d or omitted channel model: %s", i, writer.Code, writer.Body.String())
+			}
+		}(i)
+	}
+	wait.Wait()
+	close(errCh)
+	for err := range errCh {
+		require.NoError(t, err)
+	}
+	require.Equal(t, requests, accounts.callCount())
+}
+
+func TestModelPlazaHandler_AccountLookupFailureIsNotCachedAsCapabilities(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	failure := errors.New("temporary account database error")
+	settingsRepo := &modelPlazaRuntimeSettingsRepoStub{values: map[string]string{
+		service.SettingKeyModelPlazaEnabled: "true",
+	}}
+	groups := &modelPlazaHandlerGroupRepoStub{groups: []service.Group{{
+		ID: 45, Name: "GPT", Platform: service.PlatformOpenAI, RateMultiplier: 1,
+	}}}
+	accounts := &modelPlazaSchedulableAccountsRepo{
+		failNext: 1,
+		err:      failure,
+		accounts: []service.Account{{ID: 1, Platform: service.PlatformOpenAI, GroupIDs: []int64{45}}},
+	}
+	apiKeys := service.NewAPIKeyService(
+		nil, modelPlazaHandlerUserRepoStub{}, groups, modelPlazaHandlerUserSubRepoStub{}, nil, nil, &config.Config{},
+	)
+	NewModelPlazaHandler(
+		service.NewModelPlazaService(&modelPlazaHandlerChannelRepoStub{}, groups, nil, nil, nil),
+		apiKeys,
+		service.NewSettingService(settingsRepo, &config.Config{}),
+		modelPlazaGatewayService(accounts),
+	)
+	t.Cleanup(func() { service.InvalidateGroupModelCapabilitiesCache() })
+
+	_, err := apiKeys.GetAvailableGroups(context.Background(), 42)
+	require.ErrorIs(t, err, failure)
+	available, err := apiKeys.GetAvailableGroups(context.Background(), 42)
+	require.NoError(t, err)
+	require.Len(t, available, 1)
+	require.NotEmpty(t, available[0].RoutableModels)
+	require.Contains(t, available[0].ModelFamilies, "openai-chat")
+	require.Equal(t, 2, accounts.callCount(), "failed account reads must not cache an empty capability catalog")
 }
 
 func TestToModelPlazaGroupDTO_UserRateAndFieldWhitelist(t *testing.T) {

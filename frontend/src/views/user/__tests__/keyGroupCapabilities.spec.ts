@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   extraGroupOptions,
+  groupConflictKeys,
   groupsConflict,
   hasSelectedGroupConflict,
   keepCompatibleExtraGroupIds
@@ -48,5 +49,11 @@ describe('API key group model-family selection', () => {
       { id: 1, platform: 'openai' },
       { id: 2, platform: 'anthropic' }
     )).toBe(false)
+    expect(groupConflictKeys({ id: 1, platform: 'anthropic' })).toEqual(['claude'])
+    expect(groupConflictKeys({ id: 1, platform: '' })).toEqual([])
+    expect(groupsConflict(
+      { id: 1, platform: 'antigravity' },
+      { id: 2, platform: 'gemini' }
+    )).toBe(true)
   })
 })

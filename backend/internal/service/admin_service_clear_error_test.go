@@ -18,10 +18,17 @@ type accountRepoStubForClearAccountError struct {
 	clearAntigravityCalls    int
 	clearModelRateLimitCalls int
 	clearTempUnschedCalls    int
+	getByIDCalls             int
+	groupIDsOnSecondRead     []int64
 }
 
 func (r *accountRepoStubForClearAccountError) GetByID(ctx context.Context, id int64) (*Account, error) {
-	return r.account, nil
+	r.getByIDCalls++
+	clone := *r.account
+	if r.getByIDCalls == 2 && r.groupIDsOnSecondRead != nil {
+		clone.GroupIDs = append([]int64(nil), r.groupIDsOnSecondRead...)
+	}
+	return &clone, nil
 }
 
 func (r *accountRepoStubForClearAccountError) ClearError(ctx context.Context, id int64) error {
@@ -85,6 +92,9 @@ func TestAdminService_ClearAccountError_AlsoClearsRecoverableRuntimeState(t *tes
 	require.Equal(t, 1, repo.clearAntigravityCalls)
 	require.Equal(t, 1, repo.clearModelRateLimitCalls)
 	require.Equal(t, 1, repo.clearTempUnschedCalls)
+	require.Equal(t, 2, repo.getByIDCalls)
+	require.Equal(t, StatusActive, updated.Status)
+	require.Empty(t, updated.ErrorMessage)
 	require.Nil(t, updated.RateLimitResetAt)
 	require.Nil(t, updated.TempUnschedulableUntil)
 	require.Empty(t, updated.TempUnschedulableReason)

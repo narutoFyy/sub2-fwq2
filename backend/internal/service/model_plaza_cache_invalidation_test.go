@@ -132,10 +132,17 @@ func TestAdminGroupReplacementInvalidatesModelPlazaCacheAfterCommit(t *testing.T
 
 func TestAdminAccountClearAccountErrorInvalidatesModelPlazaCache(t *testing.T) {
 	calls := trackModelPlazaInvalidations(t)
-	repo := &accountRepoStubForClearAccountError{account: &Account{ID: 31}}
-	_, err := (&adminServiceImpl{accountRepo: repo}).ClearAccountError(context.Background(), 31)
+	repo := &accountRepoStubForClearAccountError{
+		account:              &Account{ID: 31, GroupIDs: []int64{42}},
+		groupIDsOnSecondRead: []int64{43},
+	}
+	invalidator := &authCacheInvalidatorStub{}
+	updated, err := (&adminServiceImpl{accountRepo: repo, authCacheInvalidator: invalidator}).ClearAccountError(context.Background(), 31)
 	require.NoError(t, err)
+	require.Equal(t, StatusActive, updated.Status)
+	require.Empty(t, updated.ErrorMessage)
 	require.EqualValues(t, 1, calls.Load())
+	require.ElementsMatch(t, []int64{42, 43}, invalidator.groupIDs)
 }
 
 func TestAdminAccountErrorAndSchedulableWritesInvalidateModelPlazaCache(t *testing.T) {

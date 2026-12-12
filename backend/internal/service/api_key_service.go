@@ -803,6 +803,9 @@ func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, erro
 		return nil, fmt.Errorf("get api key: %w", err)
 	}
 	apiKey.Key = key
+	if err := s.enrichAPIKeyGroups(ctx, apiKey); err != nil {
+		return nil, fmt.Errorf("enrich api key model capabilities: %w", err)
+	}
 	s.compileAPIKeyIPRules(apiKey)
 	return apiKey, nil
 }
@@ -1123,15 +1126,19 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 	}
 
 	// 过滤出用户有权限的分组
-	availableGroups := make([]Group, 0)
-	groupPointers := make([]*Group, 0, len(allGroups))
+	availableGroups := make([]Group, 0, len(allGroups))
 	for _, group := range allGroups {
 		if s.canUserBindGroupInternal(user, &group, subscribedGroupIDs) {
 			availableGroups = append(availableGroups, group)
-			groupPointers = append(groupPointers, &availableGroups[len(availableGroups)-1])
 		}
 	}
-	s.enrichGroupsWithModelCapabilities(ctx, groupPointers)
+	groupPointers := make([]*Group, 0, len(availableGroups))
+	for i := range availableGroups {
+		groupPointers = append(groupPointers, &availableGroups[i])
+	}
+	if err := s.enrichGroupsWithModelCapabilities(ctx, groupPointers); err != nil {
+		return nil, fmt.Errorf("load group model capabilities: %w", err)
+	}
 
 	return availableGroups, nil
 }
@@ -1304,7 +1311,9 @@ func (s *APIKeyService) resolveBindableGroups(ctx context.Context, user *User, g
 		}
 		groups = append(groups, group)
 	}
-	s.enrichGroupsWithModelCapabilities(ctx, groups)
+	if err := s.enrichGroupsWithModelCapabilities(ctx, groups); err != nil {
+		return nil, nil, fmt.Errorf("load group model capabilities: %w", err)
+	}
 	for i := 0; i < len(groups); i++ {
 		for j := i + 1; j < len(groups); j++ {
 			if family, conflict := GroupModelConflict(groups[i], groups[j]); conflict {
@@ -1312,9 +1321,9 @@ func (s *APIKeyService) resolveBindableGroups(ctx context.Context, user *User, g
 					"API_KEY_GROUP_MODEL_CONFLICT",
 					fmt.Sprintf("groups %q and %q both include model family %q; choose one group for this model family", groups[i].Name, groups[j].Name, family),
 				).WithMetadata(map[string]string{
-					"first_group_id":   strconv.FormatInt(groups[i].ID, 10),
-					"first_group_name": groups[i].Name,
-					"second_group_id":  strconv.FormatInt(groups[j].ID, 10),
+					"first_group_id":    strconv.FormatInt(groups[i].ID, 10),
+					"first_group_name":  groups[i].Name,
+					"second_group_id":   strconv.FormatInt(groups[j].ID, 10),
 					"second_group_name": groups[j].Name,
 					"model_family":      family,
 				})

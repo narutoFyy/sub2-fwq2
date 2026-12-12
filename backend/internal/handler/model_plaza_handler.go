@@ -196,17 +196,32 @@ func NewModelPlazaHandler(
 // 分组平台没有可调度账号时返回 nil，广场不展示该分组。
 type plazaGatewayModelLister struct {
 	gatewayService *service.GatewayService
-	mu             sync.RWMutex
-	modelsByGroup  map[int64][]string
 }
 
-func (l *plazaGatewayModelLister) ListGroupModelIDs(_ context.Context, g *service.Group) []string {
-	if g == nil || l.gatewayService == nil {
+func (*plazaGatewayModelLister) ListGroupModelIDs(context.Context, *service.Group) []string {
+	return nil
+}
+
+func (l *plazaGatewayModelLister) PrepareGroupModelIDs(ctx context.Context, groups []service.Group) (service.PlazaGroupModelLister, error) {
+	if l == nil || l.gatewayService == nil {
+		return nil, nil
+	}
+	models, err := l.gatewayService.ListSchedulableModelsByGroup(ctx, groups)
+	if err != nil {
+		return nil, err
+	}
+	return plazaGatewayModelSnapshot{modelsByGroup: models}, nil
+}
+
+type plazaGatewayModelSnapshot struct {
+	modelsByGroup map[int64][]string
+}
+
+func (l plazaGatewayModelSnapshot) ListGroupModelIDs(_ context.Context, g *service.Group) []string {
+	if g == nil {
 		return nil
 	}
-	l.mu.RLock()
 	available, schedulable := l.modelsByGroup[g.ID]
-	l.mu.RUnlock()
 	if !schedulable {
 		return nil
 	}
@@ -215,20 +230,6 @@ func (l *plazaGatewayModelLister) ListGroupModelIDs(_ context.Context, g *servic
 		models = g.ModelAllowlist.FilterForListing(models)
 	}
 	return models
-}
-
-func (l *plazaGatewayModelLister) PrepareGroupModelIDs(ctx context.Context, groups []service.Group) {
-	if l == nil || l.gatewayService == nil {
-		return
-	}
-	models, err := l.gatewayService.ListSchedulableModelsByGroup(ctx, groups)
-	l.mu.Lock()
-	if err != nil {
-		l.modelsByGroup = nil
-	} else {
-		l.modelsByGroup = models
-	}
-	l.mu.Unlock()
 }
 
 // modelPlazaOfficialPricing 官方参考价（USD per token，与计费目录同源）。

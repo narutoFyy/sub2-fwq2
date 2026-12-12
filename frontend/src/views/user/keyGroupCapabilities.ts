@@ -8,7 +8,18 @@ export interface KeyGroupCapabilities {
 
 export function groupConflictKeys(group: KeyGroupCapabilities): string[] {
   const families = (group.model_families ?? []).filter((family) => family.trim().length > 0)
-  return families.length > 0 ? families : [`platform:${group.platform.toLowerCase()}`]
+  if (families.length > 0) return families
+
+  const platform = group.platform.toLowerCase()
+  if (platform === '') return []
+  switch (platform) {
+    case 'anthropic': return ['claude']
+    case 'gemini':
+    case 'antigravity': return ['gemini']
+    case 'grok': return ['grok']
+    case 'minimax': return ['minimax']
+    default: return [`platform:${platform}`]
+  }
 }
 
 export function groupsConflict(first: KeyGroupCapabilities, second: KeyGroupCapabilities): boolean {

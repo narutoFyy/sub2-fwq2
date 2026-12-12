@@ -282,7 +282,10 @@ func (s *APIKeyService) loadAuthCacheEntry(ctx context.Context, key, cacheKey st
 		return nil, fmt.Errorf("get api key: %w", err)
 	}
 	apiKey.Key = key
-	snapshot := s.snapshotFromAPIKey(ctx, apiKey)
+	snapshot, err := s.snapshotFromAPIKeyChecked(ctx, apiKey)
+	if err != nil {
+		return nil, fmt.Errorf("enrich api key model capabilities: %w", err)
+	}
 	if snapshot == nil {
 		return nil, fmt.Errorf("get api key: %w", ErrAPIKeyNotFound)
 	}
@@ -332,8 +335,13 @@ func (s *APIKeyService) applyAuthCacheEntry(key string, entry *APIKeyAuthCacheEn
 }
 
 func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) *APIKeyAuthSnapshot {
+	snapshot, _ := s.snapshotFromAPIKeyChecked(ctx, apiKey)
+	return snapshot
+}
+
+func (s *APIKeyService) snapshotFromAPIKeyChecked(ctx context.Context, apiKey *APIKey) (*APIKeyAuthSnapshot, error) {
 	if apiKey == nil || apiKey.User == nil {
-		return nil
+		return nil, nil
 	}
 	snapshot := &APIKeyAuthSnapshot{
 		Version:     apiKeyAuthSnapshotVersion,
@@ -378,12 +386,9 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		}
 		// 查询失败时不记录分组，checkRPM 会回退到 DB 查询
 	}
-	groups := make([]*Group, 0, 1+len(apiKey.ExtraGroups))
-	if apiKey.Group != nil {
-		groups = append(groups, apiKey.Group)
+	if err := s.enrichAPIKeyGroups(ctx, apiKey); err != nil {
+		return nil, err
 	}
-	groups = append(groups, apiKey.ExtraGroups...)
-	s.enrichGroupsWithModelCapabilities(ctx, groups)
 	snapshot.Group = authGroupSnapshotFromGroup(apiKey.Group)
 	snapshot.ExtraGroupIDs = apiKey.ExtraGroupIDs
 	for _, g := range apiKey.ExtraGroups {
@@ -392,7 +397,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		}
 		snapshot.ExtraGroups = append(snapshot.ExtraGroups, authGroupSnapshotFromGroup(g))
 	}
-	return snapshot
+	return snapshot, nil
 }
 
 func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapshot) *APIKey {
