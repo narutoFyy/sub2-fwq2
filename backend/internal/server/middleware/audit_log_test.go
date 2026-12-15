@@ -224,3 +224,32 @@ func TestAuditRecordsEveryMCPOAuthReadWithGrant(t *testing.T) {
 	require.Equal(t, "grant-1", logs[0].Extra["mcp_grant_id"])
 	require.Equal(t, "admin_list_users", logs[0].Extra["mcp_tool"])
 }
+
+func TestAssistantAuditBodyOmitted(t *testing.T) {
+	for _, path := range []string{"assistant/turn", "assistant/redeem-preview", "keys", "redeem"} {
+		t.Run(path, func(t *testing.T) {
+			repo := &auditCaptureRepository{}
+			audit := service.NewAuditLogService(repo, nil)
+			audit.Start()
+			engine := gin.New()
+			engine.Use(func(c *gin.Context) {
+				c.Set(string(ContextKeyUser), AuthSubject{UserID: 99})
+				c.Set(string(ContextKeyUserRole), service.RoleUser)
+				c.Next()
+			}, gin.HandlerFunc(NewAuditLogMiddleware(audit)))
+			route := "/api/v1/" + path
+			engine.POST(route, func(c *gin.Context) { c.Status(200) })
+			req := httptest.NewRequest("POST", route, bytes.NewBufferString(`{"text":"private-canary","code":"test-canary"}`))
+			req.Header.Set("Content-Type", "application/json")
+			if path == "keys" || path == "redeem" {
+				req.Header.Set("X-Assistant-Action", "ticket-canary")
+			}
+			engine.ServeHTTP(httptest.NewRecorder(), req)
+			audit.Stop()
+			repo.mu.Lock()
+			defer repo.mu.Unlock()
+			require.Len(t, repo.logs, 1)
+			require.Equal(t, "<credential-bearing body omitted>", repo.logs[0].RequestBody)
+		})
+	}
+}

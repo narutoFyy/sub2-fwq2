@@ -1,0 +1,1329 @@
+.stone-assistant {
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --t-fast: 120ms;
+  --t: 200ms;
+  --t-slow: 280ms;
+  --font:
+    'Geist Variable', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
+    sans-serif;
+  --mono: 'Geist Mono Variable', ui-monospace, 'SF Mono', Menlo, monospace;
+  --r-ctl: 8px;
+  --r-card: 12px;
+  --r-panel: 16px;
+}
+.dark .stone-assistant {
+  color-scheme: dark;
+  --stage: #000;
+  --bg: #09090b;
+  --side: #09090b;
+  --panel: #0c0c0e;
+  --card: #18181b;
+  --card-line: transparent;
+  --raised: #27272a;
+  --sunk: #111113;
+  --line: rgba(255, 255, 255, 0.08);
+  --line-2: rgba(255, 255, 255, 0.14);
+  --fg: #fafafa;
+  --fg-2: #a1a1aa;
+  --fg-3: #a1a1aa;
+  --accent: #be123c;
+  --accent-deep: #9f1239;
+  --accent-text: #fb7185;
+  --accent-soft: rgba(190, 18, 60, 0.16);
+  --ok: #4cc38a;
+  --warn: #e7b35a;
+  --err: #ef6b6f;
+  --btn-bg: #fafafa;
+  --btn-fg: #09090b;
+  --btn-hi: inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  --dots: rgba(190, 18, 60, 0.75);
+  --scrim: rgba(0, 0, 0, 0.6);
+  --shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+}
+.stone-assistant {
+  color-scheme: light;
+  --stage: #d4d4d8;
+  --bg: #fafafa;
+  --side: #f4f4f5;
+  --panel: #ffffff;
+  --card: #ffffff;
+  --card-line: rgba(9, 9, 11, 0.08);
+  --raised: #f4f4f5;
+  --sunk: #fafafa;
+  --line: rgba(9, 9, 11, 0.08);
+  --line-2: rgba(9, 9, 11, 0.14);
+  --fg: #09090b;
+  --fg-2: #52525b;
+  --fg-3: #606069;
+  --accent: #be123c;
+  --accent-deep: #9f1239;
+  --accent-text: #9f1239;
+  --accent-soft: rgba(190, 18, 60, 0.08);
+  --ok: #14703c;
+  --warn: #b45309;
+  --err: #dc2626;
+  --btn-bg: #18181b;
+  --btn-fg: #fafafa;
+  --btn-hi: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --dots: rgba(159, 18, 57, 0.42);
+  --scrim: rgba(9, 9, 11, 0.32);
+  --shadow: 0 16px 40px rgba(9, 9, 11, 0.1);
+}
+.stone-assistant .mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.stone-assistant .i {
+  flex: none;
+  display: block;
+}
+.stone-assistant :focus-visible {
+  outline: 2px solid var(--fg-2);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.stone-assistant .kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--fg-2);
+  background: var(--raised);
+  box-shadow:
+    inset 0 0 0 1px var(--line),
+    inset 0 -1px 0 var(--line-2);
+}
+/* dot-matrix crimson light */
+.stone-assistant .dots {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 640px;
+  height: 420px;
+  pointer-events: none;
+  z-index: 0;
+  background-image: radial-gradient(circle, var(--dots) 1px, transparent 1.6px);
+  background-size: 12px 12px;
+  -webkit-mask-image: radial-gradient(
+    ellipse 100% 100% at 100% 0%,
+    #000 0%,
+    rgba(0, 0, 0, 0.35) 38%,
+    transparent 72%
+  );
+  mask-image: radial-gradient(
+    ellipse 100% 100% at 100% 0%,
+    #000 0%,
+    rgba(0, 0, 0, 0.35) 38%,
+    transparent 72%
+  );
+  opacity: 0.55;
+}
+
+.stone-assistant .d-head {
+  height: 56px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 0 16px;
+  border-bottom: 1px solid var(--line);
+}
+.stone-assistant .d-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+  font-size: 14px;
+}
+.stone-assistant .d-head .sp {
+  flex: 1;
+}
+.stone-assistant .quota {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--fg-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.stone-assistant .quota b {
+  font-family: var(--mono);
+  font-weight: 500;
+  color: var(--fg);
+}
+.stone-assistant .quota.low b {
+  color: var(--warn);
+}
+.stone-assistant .ib {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  color: var(--fg-3);
+  transition:
+    background-color var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease);
+}
+.stone-assistant .ib:hover {
+  background: var(--raised);
+  color: var(--fg);
+}
+.stone-assistant .handle {
+  display: none;
+}
+
+.stone-assistant .thread {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 16px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  scroll-behavior: auto;
+  overscroll-behavior: contain;
+}
+.stone-assistant .thread.instant {
+  scroll-behavior: auto;
+}
+.stone-assistant .thread > * {
+  flex-shrink: 0;
+}
+.stone-assistant .thread::-webkit-scrollbar {
+  width: 8px;
+}
+.stone-assistant .thread > * {
+  flex-shrink: 0;
+}
+.stone-assistant .thread::-webkit-scrollbar-thumb {
+  background: var(--line-2);
+  border-radius: 8px;
+  border: 2px solid var(--panel);
+}
+
+/* welcome */
+.stone-assistant .welcome {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding-top: 12px;
+}
+.stone-assistant .welcome .mark {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--line);
+  display: grid;
+  place-items: center;
+}
+.stone-assistant .welcome h3 {
+  font-size: 18px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+.stone-assistant .welcome p {
+  color: var(--fg-2);
+  font-size: 13px;
+  margin-top: 4px;
+}
+.stone-assistant .tasks {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.stone-assistant .task {
+  text-align: left;
+  padding: 14px;
+  border-radius: var(--r-card);
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition:
+    background-color var(--t-fast) var(--ease),
+    box-shadow var(--t-fast) var(--ease);
+}
+.stone-assistant .task:hover {
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.stone-assistant .task:active {
+  transform: scale(0.99);
+}
+.stone-assistant .task .ti {
+  color: var(--fg-2);
+}
+.stone-assistant .task b {
+  font-weight: 500;
+  font-size: 13px;
+}
+.stone-assistant .task span {
+  font-size: 12px;
+  color: var(--fg-3);
+  line-height: 1.45;
+}
+.stone-assistant .also {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.stone-assistant .also small {
+  font-size: 12px;
+  color: var(--fg-3);
+  margin-right: 2px;
+}
+.stone-assistant .sugg {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--fg-2);
+  box-shadow: inset 0 0 0 1px var(--line);
+  transition:
+    background-color var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease);
+}
+.stone-assistant .sugg:hover {
+  background: var(--raised);
+  color: var(--fg);
+}
+.stone-assistant .scope {
+  display: flex;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--r-card);
+  background: var(--sunk);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: 12px;
+  color: var(--fg-2);
+  line-height: 1.6;
+}
+.stone-assistant .scope .i {
+  color: var(--fg-3);
+  margin-top: 2px;
+}
+
+/* messages */
+.stone-assistant .msg {
+  animation: stone-rise var(--t-slow) var(--ease) both;
+}
+@keyframes stone-rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.stone-assistant .msg.user {
+  align-self: flex-end;
+  max-width: 85%;
+  background: var(--raised);
+  padding: 8px 12px;
+  border-radius: 14px 14px 4px 14px;
+  font-size: 14px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.stone-assistant .msg.bot {
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--fg);
+  max-width: 100%;
+}
+.stone-assistant .msg.bot p + p {
+  margin-top: 8px;
+}
+.stone-assistant .msg.bot code {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  background: var(--raised);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.stone-assistant .msg.bot b {
+  font-weight: 500;
+}
+
+/* tool status */
+.stone-assistant .tools {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.stone-assistant .tool {
+  font-size: 12.5px;
+  color: var(--fg-3);
+}
+.stone-assistant .tool-h {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  text-align: left;
+  color: inherit;
+  border-radius: 6px;
+}
+.stone-assistant .tool-h:hover {
+  color: var(--fg-2);
+}
+.stone-assistant .tool .ic {
+  width: 14px;
+  height: 14px;
+  display: grid;
+  place-items: center;
+}
+.stone-assistant .tool[data-s='run'] .ic svg {
+  animation: stone-spin 900ms linear infinite;
+}
+.stone-assistant .tool[data-s='done'] .ic {
+  color: var(--ok);
+}
+.stone-assistant .tool .ms {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.stone-assistant .tool .chev {
+  transition: transform var(--t-fast) var(--ease);
+  opacity: 0;
+}
+.stone-assistant .tool[data-s='done'] .chev {
+  opacity: 1;
+}
+.stone-assistant .tool.x .chev {
+  transform: rotate(90deg);
+}
+.stone-assistant .tool-b {
+  display: none;
+  margin: 4px 0 6px 22px;
+  padding: 8px 10px;
+  border-radius: var(--r-ctl);
+  background: var(--sunk);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--fg-2);
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+.stone-assistant .tool.x .tool-b {
+  display: block;
+}
+@keyframes stone-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* cards */
+.stone-assistant .assist-card {
+  border-radius: var(--r-card);
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--line);
+  overflow: hidden;
+  animation: stone-rise var(--t-slow) var(--ease) both;
+}
+
+.stone-assistant .c-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.stone-assistant .c-head .tag {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.stone-assistant .c-head .state {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--fg-3);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.stone-assistant .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  flex: none;
+}
+.stone-assistant .dot.ok {
+  background: var(--ok);
+}
+.stone-assistant .c-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.stone-assistant .c-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--sunk);
+}
+.stone-assistant .c-foot .note {
+  font-size: 12px;
+  color: var(--fg-3);
+  margin-right: auto;
+  line-height: 1.4;
+}
+.stone-assistant .field > label,
+.stone-assistant .field > .lab {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--fg-2);
+  margin-bottom: 6px;
+}
+.stone-assistant .field > label span,
+.stone-assistant .field > .lab span {
+  color: var(--fg-3);
+}
+.stone-assistant .inp {
+  width: 100%;
+  height: 36px;
+  border-radius: var(--r-ctl);
+  background: var(--sunk);
+  border: 0;
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  padding: 0 12px;
+  font-family: var(--mono);
+  font-size: 13px;
+  outline: none;
+  transition: box-shadow var(--t-fast) var(--ease);
+}
+.stone-assistant .inp:focus {
+  box-shadow:
+    inset 0 0 0 1px var(--fg-3),
+    0 0 0 3px var(--line);
+}
+.stone-assistant .inp.bad {
+  box-shadow: inset 0 0 0 1px var(--err);
+}
+.stone-assistant .hint {
+  font-size: 12px;
+  color: var(--fg-3);
+  margin-top: 6px;
+  line-height: 1.45;
+}
+.stone-assistant .hint.err {
+  color: var(--err);
+}
+.stone-assistant .hint.info {
+  color: var(--fg-2);
+}
+.stone-assistant .grps {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r-ctl);
+  box-shadow: inset 0 0 0 1px var(--line);
+  overflow: hidden;
+}
+.stone-assistant .grp {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  gap: 10px;
+  align-items: center;
+  text-align: left;
+  padding: 6px 12px;
+  min-height: 40px;
+  border-top: 1px solid var(--line);
+  transition: background-color var(--t-fast) var(--ease);
+}
+.stone-assistant .grp:first-child {
+  border-top: 0;
+}
+.stone-assistant .grp:hover {
+  background: var(--raised);
+}
+.stone-assistant .grp .box {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  display: grid;
+  place-items: center;
+  color: transparent;
+  transition: background-color var(--t-fast) var(--ease);
+}
+.stone-assistant .grp[aria-pressed='true'] .box {
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  box-shadow: none;
+}
+.stone-assistant .grp .n {
+  font-size: 13px;
+  line-height: 1.3;
+}
+.stone-assistant .grp .m {
+  display: block;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--fg-3);
+  margin-top: 2px;
+}
+.stone-assistant .grp .rt {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.stone-assistant .grp .rt.cheap {
+  color: var(--accent-text);
+}
+.stone-assistant .grp[disabled] {
+  cursor: default;
+}
+
+.stone-assistant .assist-btn {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition:
+    background-color var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease),
+    opacity var(--t-fast) var(--ease),
+    transform var(--t-fast) var(--ease);
+}
+.stone-assistant .assist-btn:active {
+  transform: scale(0.98);
+}
+.stone-assistant .assist-btn.pri {
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  box-shadow: var(--btn-hi);
+}
+.stone-assistant .assist-btn.pri:hover {
+  opacity: 0.9;
+}
+.stone-assistant .assist-btn.sec {
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--fg);
+}
+.stone-assistant .assist-btn.sec:hover {
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.stone-assistant .assist-btn.gho {
+  color: var(--fg-2);
+}
+.stone-assistant .assist-btn.gho:hover {
+  background: var(--raised);
+  color: var(--fg);
+}
+.stone-assistant .assist-btn[disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+.stone-assistant .assist-btn .stone-spin {
+  animation: stone-spin 900ms linear infinite;
+}
+.stone-assistant .assist-btn.sm {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+/* secret receipt */
+.stone-assistant .ok-h {
+  color: var(--ok);
+}
+.stone-assistant .secret {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 4px 4px 12px;
+  border-radius: var(--r-ctl);
+  background: var(--sunk);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.stone-assistant .secret code {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  letter-spacing: 0.01em;
+}
+.stone-assistant .secret .ib {
+  width: 28px;
+  height: 28px;
+}
+.stone-assistant .kv {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 16px;
+  font-size: 12px;
+}
+.stone-assistant .kv dt {
+  color: var(--fg-3);
+}
+.stone-assistant .kv dd {
+  color: var(--fg-2);
+  text-align: right;
+}
+.stone-assistant .warnbox {
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--r-ctl);
+  background: var(--accent-soft);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--fg);
+}
+.stone-assistant .warnbox .i {
+  color: var(--accent-text);
+  margin-top: 1px;
+}
+.stone-assistant .acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.stone-assistant .code {
+  position: relative;
+  border-radius: var(--r-ctl);
+  background: var(--sunk);
+  box-shadow: inset 0 0 0 1px var(--line);
+  padding: 10px 40px 10px 12px;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--fg-2);
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+.stone-assistant .code .cp {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 28px;
+  height: 28px;
+}
+.stone-assistant .code .k {
+  color: var(--fg);
+}
+
+/* redeem */
+.stone-assistant .bigbal {
+  font-family: var(--mono);
+  font-size: 32px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+
+/* diagnosis */
+.stone-assistant .mini {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0;
+}
+.stone-assistant .mini > div {
+  padding: 0 12px;
+  border-left: 1px solid var(--line);
+}
+.stone-assistant .mini > div:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+.stone-assistant .mini .l {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.stone-assistant .mini .v {
+  font-family: var(--mono);
+  font-size: 17px;
+  font-weight: 500;
+  margin-top: 2px;
+}
+.stone-assistant .mini .d {
+  font-size: 11px;
+  color: var(--fg-3);
+  margin-top: 2px;
+}
+.stone-assistant .reasons {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.stone-assistant .reason .t {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.stone-assistant .reason .t .code-s {
+  font-family: var(--mono);
+  font-size: 12px;
+  width: 32px;
+}
+.stone-assistant .reason .t .c {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.stone-assistant .reason .s {
+  font-size: 12px;
+  color: var(--fg-3);
+  margin: 2px 0 0 40px;
+}
+.stone-assistant .reason .bar {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--raised);
+  margin: 6px 0 0 40px;
+  overflow: hidden;
+}
+.stone-assistant .reason .bar i {
+  display: block;
+  height: 100%;
+  background: var(--fg-3);
+}
+.stone-assistant .reason.lead .bar i {
+  background: var(--warn);
+}
+
+/* model table */
+.stone-assistant .mt {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.stone-assistant .mt th {
+  font-weight: 400;
+  font-size: 11.5px;
+  color: var(--fg-3);
+  text-align: left;
+  padding: 0 0 8px;
+}
+.stone-assistant .mt td {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  vertical-align: top;
+}
+.stone-assistant .mt .r {
+  text-align: right;
+}
+.stone-assistant .mt td.r {
+  font-family: var(--mono);
+  color: var(--fg-2);
+}
+.stone-assistant .mt .md {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.stone-assistant .mt .gp {
+  display: block;
+  font-size: 11.5px;
+  color: var(--fg-3);
+  margin-top: 1px;
+}
+.stone-assistant .mt tr.rec td {
+  color: var(--fg);
+}
+.stone-assistant .mt tr.rec .md::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  margin-right: 6px;
+  vertical-align: 1px;
+}
+.stone-assistant .cap {
+  font-size: 11.5px;
+  color: var(--fg-3);
+  font-family: var(--mono);
+}
+.stone-assistant .steps {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  counter-reset: s;
+}
+.stone-assistant .steps li > div {
+  min-width: 0;
+}
+.stone-assistant .steps li {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 10px;
+  counter-increment: s;
+}
+.stone-assistant .steps li::before {
+  content: counter(s);
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  display: grid;
+  place-items: center;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--fg-2);
+}
+.stone-assistant .steps b {
+  font-weight: 500;
+  font-size: 13px;
+  display: block;
+  margin-bottom: 6px;
+}
+.stone-assistant .link {
+  color: var(--fg-2);
+  font-size: 12px;
+  text-decoration: underline;
+  text-decoration-color: var(--line-2);
+  text-underline-offset: 3px;
+}
+.stone-assistant .link:hover {
+  color: var(--fg);
+}
+.stone-assistant .muted {
+  color: var(--fg-3);
+  font-size: 12px;
+}
+
+/* composer */
+.stone-assistant .composer {
+  flex: none;
+  padding: 8px 12px 12px;
+}
+.stone-assistant .box-in {
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  padding: 8px 8px 8px 12px;
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  transition: box-shadow var(--t-fast) var(--ease);
+}
+
+.stone-assistant .box-in:focus-within {
+  box-shadow: inset 0 0 0 1px var(--fg-3);
+}
+.stone-assistant .box-in textarea {
+  flex: 1;
+  resize: none;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font-size: 14px;
+  line-height: 20px;
+  max-height: 120px;
+  min-height: 20px;
+  padding: 6px 0;
+}
+.stone-assistant .box-in textarea::placeholder {
+  color: var(--fg-3);
+}
+.stone-assistant .send {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  display: grid;
+  place-items: center;
+  flex: none;
+  transition: opacity var(--t-fast) var(--ease);
+}
+.stone-assistant .send[disabled] {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+.stone-assistant .c-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--fg-3);
+  padding: 8px 4px 0;
+}
+.stone-assistant .c-meta .kbd {
+  height: 18px;
+  font-size: 10.5px;
+}
+
+.stone-assistant {
+  position: fixed;
+  inset: 0 0 0 auto;
+  z-index: 45;
+  width: min(420px, 100%);
+  background: var(--panel);
+  color: var(--fg);
+  font: 14px/1.5 var(--font);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-left: 1px solid var(--line);
+  animation: stone-rise var(--t) var(--ease);
+}
+.stone-assistant > *:not(.dots) {
+  position: relative;
+}
+.stone-assistant .dots {
+  width: 100%;
+  height: 260px;
+  opacity: 0.32;
+}
+.stone-assistant .assist-card {
+  flex: none;
+  overflow-wrap: anywhere;
+}
+.stone-assistant button:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+.stone-assistant input,
+.stone-assistant textarea {
+  color: inherit;
+  min-width: 0;
+}
+.stone-assistant button {
+  font-family: inherit;
+}
+.stone-assistant a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.stone-assistant .thread {
+  min-height: 0;
+}
+.stone-assistant .assist-btn {
+  cursor: pointer;
+}
+.stone-assistant .welcome h3,
+.stone-assistant .welcome p,
+.stone-assistant .field,
+.stone-assistant .kv,
+.stone-assistant .steps,
+.stone-assistant .steps li,
+.stone-assistant .code {
+  margin: 0;
+}
+.stone-assistant .steps {
+  padding: 0;
+}
+.stone-assistant .c-foot,
+.stone-assistant .c-head,
+.stone-assistant .acts,
+.stone-assistant .c-meta {
+  flex-wrap: wrap;
+}
+.stone-assistant .c-foot .note {
+  flex: 1;
+  min-width: 70px;
+}
+.stone-assistant .grp .rt {
+  font-size: 11px;
+}
+.stone-assistant .grp .n,
+.stone-assistant .kv dd {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.stone-assistant .kv dd {
+  margin: 0;
+}
+.stone-assistant .tool-h {
+  height: auto;
+  min-height: 24px;
+}
+.stone-assistant .tool.x .tool-b {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.stone-assistant .chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.stone-assistant .ib {
+  flex: none;
+}
+.stone-assistant .send:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.stone-assistant .mini {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.stone-assistant .mini .v {
+  overflow-wrap: anywhere;
+  font-size: 15px;
+}
+.stone-assistant .sugg {
+  height: auto;
+  min-height: 28px;
+}
+.stone-assistant .notice {
+  color: var(--accent-text);
+  font-size: 13px;
+  padding: 6px 12px;
+}
+@media (max-width: 767px) {
+  .stone-assistant {
+    height: 100dvh;
+    width: 100%;
+    top: auto;
+    border: 0;
+    border-radius: 16px 16px 0 0;
+    box-shadow: 0 0 0 1px var(--line-2);
+  }
+  .stone-assistant .handle {
+    display: block;
+    width: 36px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--line-2);
+    margin: 8px auto 0;
+    flex: none;
+  }
+  .stone-assistant .d-head {
+    height: 48px;
+    gap: 4px;
+  }
+  .stone-assistant .quota .lbl,
+  .stone-assistant .c-meta .kh {
+    display: none;
+  }
+  .stone-assistant .thread {
+    padding: 16px 12px 8px;
+  }
+  .stone-assistant .composer {
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+  .stone-assistant .inp,
+  .stone-assistant .box-in textarea {
+    font-size: 16px;
+  }
+  .stone-assistant .c-body {
+    padding: 12px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stone-assistant,
+  .stone-assistant * {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.stone-assistant:focus {
+  outline: none;
+}
+.stone-assistant .handle {
+  touch-action: none;
+}
+.stone-assistant .thread {
+  padding-top: 16px;
+}
+.stone-assistant .hint:empty {
+  display: none;
+}
+.stone-assistant .tool-h {
+  font-size: 12px;
+}
+.stone-assistant .tool .chev {
+  margin-left: 0;
+}
+.stone-assistant .c-head b {
+  font-weight: 500;
+}
+.stone-assistant .grp:focus-visible {
+  outline-offset: -2px;
+}
+.stone-assistant .ib:focus-visible {
+  outline-offset: 0;
+}
+.stone-assistant .mt {
+  table-layout: fixed;
+}
+.stone-assistant .mt th:first-child {
+  width: 50%;
+}
+.stone-assistant .thread .msg.bot {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.stone-assistant .segs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--sunk);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.stone-assistant .segs button {
+  flex: 1;
+  min-height: 30px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.stone-assistant .segs button[aria-pressed='true'] {
+  background: var(--raised);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.stone-assistant .kv dd {
+  font-variant-numeric: tabular-nums;
+}
+.stone-assistant .chips {
+  align-items: center;
+  gap: 8px;
+}
+.stone-assistant .chips .link {
+  margin: 0 4px;
+}
+.stone-assistant .pending-summary {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--fg-2);
+}
+.stone-assistant .assist-btn:focus-visible {
+  outline-offset: 2px;
+}
+.stone-assistant .target-label {
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.stone-assistant .help-links {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.stone-assistant .success-value {
+  font-weight: 500;
+  animation: stone-rise var(--t-slow) var(--ease);
+}
+@media (max-width: 767px) {
+  .stone-assistant .c-body {
+    gap: 12px;
+  }
+  .stone-assistant .thread {
+    gap: 12px;
+  }
+  .stone-assistant .c-head,
+  .stone-assistant .c-foot {
+    padding: 12px;
+  }
+  .stone-assistant .c-foot .assist-btn {
+    padding: 0 10px;
+  }
+}
+
+.stone-assistant .secret .revealed-key {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  font: 14px/1.48 var(--mono);
+  background: transparent;
+  border: 0;
+  outline-offset: 0;
+  resize: none;
+  overflow: auto;
+  padding: 6px 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  field-sizing: content;
+  user-select: all;
+  -webkit-user-select: all;
+}
+.stone-assistant .expiry-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+.stone-assistant .review-summary {
+  margin-top: 10px;
+  background: var(--sunk);
+  padding: 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--fg-2);
+}
+.stone-assistant .task.link-task {
+  text-decoration: none;
+}
+.stone-assistant .grp .m {
+  font-family: var(--font);
+  line-height: 1.45;
+}
+.stone-assistant .grp .rt {
+  font-family: var(--font);
+}
+.stone-assistant .kv {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+}
+.stone-assistant .kv dt {
+  overflow-wrap: anywhere;
+}
+.stone-assistant .c-foot .note {
+  overflow-wrap: anywhere;
+}
+.stone-assistant .quote-cap {
+  margin-bottom: 6px;
+  color: var(--fg-2);
+  font-size: 12px;
+}
+.stone-assistant .quote-cap strong {
+  font-weight: 500;
+  color: var(--fg);
+}
+.stone-assistant .suggest-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.stone-assistant .notice-options {
+  display: grid;
+  gap: 10px;
+  font-size: 13px;
+}
+@media (max-width: 767px) {
+  .stone-assistant .secret .revealed-key {
+    font-size: 16px;
+  }
+}

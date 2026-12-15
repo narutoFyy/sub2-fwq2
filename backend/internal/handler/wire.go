@@ -208,6 +208,7 @@ func ProvideHandlers(
 	paymentWebhookHandler *PaymentWebhookHandler,
 	availableChannelHandler *AvailableChannelHandler,
 	modelPlazaHandler *ModelPlazaHandler,
+	assistantHandler *AssistantHandler,
 	asyncImageHandler *AsyncImageHandler,
 	batchImageHandler *BatchImageHandler,
 	_ *service.IdempotencyCoordinator,
@@ -215,6 +216,7 @@ func ProvideHandlers(
 	_ *service.OpenAIQuotaAutoResetService,
 ) *Handlers {
 	return &Handlers{
+		Assistant:        assistantHandler,
 		Auth:             authHandler,
 		User:             userHandler,
 		MCPOAuth:         mcpOAuthHandler,
@@ -242,6 +244,7 @@ func ProvideHandlers(
 
 // ProviderSet is the Wire provider set for all handlers
 var ProviderSet = wire.NewSet(
+	NewAssistantHandler,
 	// Top-level handlers
 	NewAuthHandler,
 	NewUserHandler,
@@ -261,7 +264,7 @@ var ProviderSet = wire.NewSet(
 	NewPaymentHandler,
 	NewPaymentWebhookHandler,
 	NewAvailableChannelHandler,
-	NewModelPlazaHandler,
+	ProvideModelPlazaHandler,
 	NewAsyncImageHandler,
 	ProvideBatchImageHandler,
 
@@ -308,3 +311,8 @@ var ProviderSet = wire.NewSet(
 	ProvideAdminHandlers,
 	ProvideHandlers,
 )
+
+// Wire cannot infer the variadic cache override used by plaza tests.
+func ProvideModelPlazaHandler(plaza *service.ModelPlazaService, keys *service.APIKeyService, settings *service.SettingService, gateway *service.GatewayService) *ModelPlazaHandler {
+	return NewModelPlazaHandler(plaza, keys, settings, gateway)
+}

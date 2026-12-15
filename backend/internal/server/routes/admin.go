@@ -602,6 +602,10 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 	adminSettings := admin.Group("/settings")
 	registerScopedAdminKeyRoutes(adminSettings, h, stepUpAuth)
 	{
+		if h.Assistant != nil {
+			adminSettings.GET("/customer-assistant", h.Assistant.Settings)
+			adminSettings.PUT("/customer-assistant", h.Assistant.Settings)
+		}
 		adminSettings.GET("", h.Admin.Setting.GetSettings)
 		adminSettings.PUT("", h.Admin.Setting.UpdateSettings)
 		adminSettings.GET("/openai-low-cost-probe", h.Admin.Account.GetOpenAILowCostProbeSettings)

@@ -7301,6 +7301,8 @@
           </div>
         </div>
 
+        <CustomerAssistantSettings />
+
         <div class="card">
           <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
             <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
@@ -8981,6 +8983,7 @@
 </template>
 
 <script setup lang="ts">
+import CustomerAssistantSettings from "./CustomerAssistantSettings.vue";
 import { ref, reactive, computed, onMounted, watch } from "vue";
 import { listPlatformIds } from "@/constants/platformCatalog";
 import { useI18n } from "vue-i18n";

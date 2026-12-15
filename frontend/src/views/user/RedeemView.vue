@@ -411,7 +411,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { onListInvalidated } from '@/utils/customerListEvents'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
@@ -616,7 +617,10 @@ const handleRedeem = async () => {
   }
 }
 
+let stopListRefresh: (() => void) | undefined
+onUnmounted(() => stopListRefresh?.())
 onMounted(async () => {
+  stopListRefresh = onListInvalidated('redeem', fetchHistory)
   fetchHistory()
   if (showAffiliatePromo.value) {
     void affiliateSummaryStore?.ensureLoaded()

@@ -322,7 +322,19 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	}
 
 	language := domain.NormalizeAcceptLanguage(c.GetHeader("Accept-Language"))
-	key := modelPlazaCacheKey(authed, subject.UserID, language, rt.Description, rt.HiddenGroupIDs)
+	data, err := h.plazaData(c.Request.Context(), rt, authed, subject.UserID, language)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	// 广场可匿名访问，分组文案随请求语言变化，提示中间缓存按语言区分。
+	// 追加而非覆盖：CORS 中间件已为具体来源写入 Vary: Origin。
+	c.Writer.Header().Add("Vary", "Accept-Language")
+	c.Data(http.StatusOK, "application/json; charset=utf-8", data)
+}
+
+func (h *ModelPlazaHandler) plazaData(ctx context.Context, rt service.ModelPlazaRuntime, authed bool, uid int64, language string) ([]byte, error) {
+	key := modelPlazaCacheKey(authed, uid, language, rt.Description, rt.HiddenGroupIDs)
 	load := func(ctx context.Context) ([]byte, bool, error) {
 		groups, err := h.plazaService.ListGroupsFiltered(ctx, h.modelLister, rt.HiddenGroupIDs)
 		if err != nil {
@@ -334,13 +346,13 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		var userRates map[int64]float64
 		cacheable := true
 		if authed {
-			allowedGroups, restrictPublicGroups, err = h.apiKeyService.GetUserGroupVisibility(ctx, subject.UserID)
+			allowedGroups, restrictPublicGroups, err = h.apiKeyService.GetUserGroupVisibility(ctx, uid)
 			if err != nil {
 				return nil, false, err
 			}
-			userRates, err = h.apiKeyService.GetUserGroupRates(ctx, subject.UserID)
+			userRates, err = h.apiKeyService.GetUserGroupRates(ctx, uid)
 			if err != nil {
-				slog.Warn("model_plaza_user_rates_failed", "error", err, "user_id", subject.UserID)
+				slog.Warn("model_plaza_user_rates_failed", "error", err, "user_id", uid)
 				userRates = nil
 				cacheable = false
 			}
@@ -356,18 +368,11 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	var data []byte
 	var err error
 	if h.cache == nil {
-		data, _, err = load(c.Request.Context())
+		data, _, err = load(ctx)
 	} else {
-		data, err = h.cache.get(c.Request.Context(), key, load)
+		data, err = h.cache.get(ctx, key, load)
 	}
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	// 广场可匿名访问，分组文案随请求语言变化，提示中间缓存按语言区分。
-	// 追加而非覆盖：CORS 中间件已为具体来源写入 Vary: Origin。
-	c.Writer.Header().Add("Vary", "Accept-Language")
-	c.Data(http.StatusOK, "application/json; charset=utf-8", data)
+	return data, err
 }
 
 func modelPlazaCacheKey(authed bool, userID int64, language, description string, hidden map[int64]struct{}) string {

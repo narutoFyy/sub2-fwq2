@@ -5,11 +5,12 @@
 
     <!-- Sidebar -->
     <AppSidebar />
+    <AssistantEntry v-if="authStore.user?.role === 'user' && appStore.cachedPublicSettings?.assistant_enabled" @opened="assistantOpen = $event" />
 
     <!-- Main Content Area -->
     <div
       class="relative min-h-screen transition-all duration-300"
-      :class="[sidebarCollapsed ? 'lg:ml-[72px]' : 'lg:ml-64']"
+      :class="[sidebarCollapsed ? 'lg:ml-[72px]' : 'lg:ml-64', assistantOpen && 'xl:mr-[420px]']"
     >
       <!-- Header -->
       <AppHeader />
@@ -24,14 +25,16 @@
 
 <script setup lang="ts">
 import '@/styles/onboarding.css'
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useAppStore } from '@/stores'
 import { useAuthStore } from '@/stores/auth'
 import { useOnboardingTour } from '@/composables/useOnboardingTour'
 import { useOnboardingStore } from '@/stores/onboarding'
 import AppSidebar from './AppSidebar.vue'
+import AssistantEntry from './AssistantEntry.vue'
 import AppHeader from './AppHeader.vue'
 
+const assistantOpen = ref(false)
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const sidebarCollapsed = computed(() => appStore.sidebarCollapsed)

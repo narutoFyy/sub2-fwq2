@@ -1264,6 +1264,7 @@
 </template>
 
 <script setup lang="ts">
+import { onListInvalidated } from '@/utils/customerListEvents'
 	import { ref, reactive, computed, watch, onMounted, onUnmounted, type ComponentPublicInstance } from 'vue'
 	import { useI18n } from 'vue-i18n'
 	import { useAppStore } from '@/stores/app'
@@ -2271,7 +2272,9 @@ function formatResetTime(resetAt: string | null): string {
   return `${mins}m`
 }
 
+let stopListRefresh: (() => void) | undefined
 onMounted(() => {
+  stopListRefresh = onListInvalidated('keys', loadApiKeys)
   loadSavedColumns()
   loadApiKeys()
   loadGroups()
@@ -2282,6 +2285,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  stopListRefresh?.()
   document.removeEventListener('click', closeGroupSelector)
   if (resetTimer) clearInterval(resetTimer)
 })

@@ -1,0 +1,338 @@
+{
+  "zh/claude-code": [
+    {
+      "step": "shop",
+      "title": "去小铺买兑换码",
+      "actions": [
+        "本站通过「小铺」售卖额度。付款后你会拿到一个兑换码，下一步用它给账户充值。"
+      ],
+      "anchor": "/tutorials/claude-code#shop",
+      "shot_ids": [
+        "sidebar-buy",
+        "shop-list",
+        "shop-order",
+        "shop-code"
+      ]
+    },
+    {
+      "step": "redeem",
+      "title": "兑换成余额",
+      "actions": [
+        "回到本站，把兑换码换成可用额度。"
+      ],
+      "anchor": "/tutorials/claude-code#redeem",
+      "shot_ids": [
+        "sidebar-redeem",
+        "redeem-form",
+        "redeem-ok"
+      ]
+    },
+    {
+      "step": "key",
+      "title": "创建 API 密钥",
+      "actions": [
+        "密钥是你的工具连接本站的凭证，相当于一张「通行证」。"
+      ],
+      "anchor": "/tutorials/claude-code#key",
+      "shot_ids": [
+        "keys-create",
+        "keys-form-claude-code"
+      ]
+    },
+    {
+      "step": "install",
+      "title": "安装 CC Switch 和 Claude Code",
+      "actions": [
+        "这两个软件都装在你自己的电脑上（手机不行）。CC Switch 是个小工具，负责把密钥一键配置进 Claude Code，省得手动改配置文件。"
+      ],
+      "anchor": "/tutorials/claude-code#install",
+      "shot_ids": []
+    },
+    {
+      "step": "import",
+      "title": "一键导入到 CC Switch",
+      "actions": [
+        "回到本站，把刚创建的密钥导入 CC Switch，不用自己填地址和密钥。"
+      ],
+      "anchor": "/tutorials/claude-code#import",
+      "shot_ids": [
+        "keys-import-claude-code",
+        "ccswitch-import"
+      ]
+    },
+    {
+      "step": "enable",
+      "title": "启用并开始使用",
+      "actions": [
+        "导入只是把配置添加进去，还要「启用」才会生效。"
+      ],
+      "anchor": "/tutorials/claude-code#enable",
+      "shot_ids": [
+        "ccswitch-enable"
+      ]
+    },
+    {
+      "step": "verify",
+      "title": "发一句话，确认接通",
+      "actions": [
+        "最后确认一下，工具和本站都正常。"
+      ],
+      "anchor": "/tutorials/claude-code#verify",
+      "shot_ids": [
+        "usage"
+      ]
+    }
+  ],
+  "zh/codex": [
+    {
+      "step": "shop",
+      "title": "去小铺买兑换码",
+      "actions": [
+        "本站通过「小铺」售卖额度。付款后你会拿到一个兑换码，下一步用它给账户充值。"
+      ],
+      "anchor": "/tutorials/codex#shop",
+      "shot_ids": [
+        "sidebar-buy",
+        "shop-list",
+        "shop-order",
+        "shop-code"
+      ]
+    },
+    {
+      "step": "redeem",
+      "title": "兑换成余额",
+      "actions": [
+        "回到本站，把兑换码换成可用额度。"
+      ],
+      "anchor": "/tutorials/codex#redeem",
+      "shot_ids": [
+        "sidebar-redeem",
+        "redeem-form",
+        "redeem-ok"
+      ]
+    },
+    {
+      "step": "key",
+      "title": "创建 API 密钥",
+      "actions": [
+        "密钥是你的工具连接本站的凭证，相当于一张「通行证」。"
+      ],
+      "anchor": "/tutorials/codex#key",
+      "shot_ids": [
+        "keys-create",
+        "keys-form-codex"
+      ]
+    },
+    {
+      "step": "install",
+      "title": "安装 CC Switch 和 Codex",
+      "actions": [
+        "这两个软件都装在你自己的电脑上（手机不行）。CC Switch 是个小工具，负责把密钥一键配置进 Codex，省得手动改配置文件。"
+      ],
+      "anchor": "/tutorials/codex#install",
+      "shot_ids": []
+    },
+    {
+      "step": "import",
+      "title": "一键导入到 CC Switch",
+      "actions": [
+        "回到本站，把刚创建的密钥导入 CC Switch，不用自己填地址和密钥。"
+      ],
+      "anchor": "/tutorials/codex#import",
+      "shot_ids": [
+        "keys-import-codex",
+        "ccswitch-import"
+      ]
+    },
+    {
+      "step": "enable",
+      "title": "启用并开始使用",
+      "actions": [
+        "导入只是把配置添加进去，还要「启用」才会生效。"
+      ],
+      "anchor": "/tutorials/codex#enable",
+      "shot_ids": [
+        "ccswitch-enable"
+      ]
+    },
+    {
+      "step": "verify",
+      "title": "发一句话，确认接通",
+      "actions": [
+        "最后确认一下，工具和本站都正常。"
+      ],
+      "anchor": "/tutorials/codex#verify",
+      "shot_ids": [
+        "usage"
+      ]
+    }
+  ],
+  "en/claude-code": [
+    {
+      "step": "shop",
+      "title": "Get a redeem code from the shop",
+      "actions": [
+        "Credit is sold through our shop. After you pay you get a redeem code, which you use in the next step."
+      ],
+      "anchor": "/tutorials/claude-code#shop",
+      "shot_ids": [
+        "sidebar-buy",
+        "shop-list",
+        "shop-order",
+        "shop-code"
+      ]
+    },
+    {
+      "step": "redeem",
+      "title": "Redeem it for credit",
+      "actions": [
+        "Back on this site, turn the code into usable credit."
+      ],
+      "anchor": "/tutorials/claude-code#redeem",
+      "shot_ids": [
+        "sidebar-redeem",
+        "redeem-form",
+        "redeem-ok"
+      ]
+    },
+    {
+      "step": "key",
+      "title": "Create an API key",
+      "actions": [
+        "A key is the credential your tool uses to connect to this site — like a pass."
+      ],
+      "anchor": "/tutorials/claude-code#key",
+      "shot_ids": [
+        "keys-create",
+        "keys-form-claude-code"
+      ]
+    },
+    {
+      "step": "install",
+      "title": "Install CC Switch and Claude Code",
+      "actions": [
+        "Both go on your own computer (not a phone). CC Switch is a small tool that puts your key into Claude Code in one click, so you never edit config files."
+      ],
+      "anchor": "/tutorials/claude-code#install",
+      "shot_ids": []
+    },
+    {
+      "step": "import",
+      "title": "Import into CC Switch",
+      "actions": [
+        "Back on this site, import the key you just created — no typing addresses or keys by hand."
+      ],
+      "anchor": "/tutorials/claude-code#import",
+      "shot_ids": [
+        "keys-import-claude-code",
+        "ccswitch-import"
+      ]
+    },
+    {
+      "step": "enable",
+      "title": "Enable it and start using it",
+      "actions": [
+        "Importing only adds the settings. You still have to enable them."
+      ],
+      "anchor": "/tutorials/claude-code#enable",
+      "shot_ids": [
+        "ccswitch-enable"
+      ]
+    },
+    {
+      "step": "verify",
+      "title": "Send one message to confirm",
+      "actions": [
+        "A last check that the tool and this site both work."
+      ],
+      "anchor": "/tutorials/claude-code#verify",
+      "shot_ids": [
+        "usage"
+      ]
+    }
+  ],
+  "en/codex": [
+    {
+      "step": "shop",
+      "title": "Get a redeem code from the shop",
+      "actions": [
+        "Credit is sold through our shop. After you pay you get a redeem code, which you use in the next step."
+      ],
+      "anchor": "/tutorials/codex#shop",
+      "shot_ids": [
+        "sidebar-buy",
+        "shop-list",
+        "shop-order",
+        "shop-code"
+      ]
+    },
+    {
+      "step": "redeem",
+      "title": "Redeem it for credit",
+      "actions": [
+        "Back on this site, turn the code into usable credit."
+      ],
+      "anchor": "/tutorials/codex#redeem",
+      "shot_ids": [
+        "sidebar-redeem",
+        "redeem-form",
+        "redeem-ok"
+      ]
+    },
+    {
+      "step": "key",
+      "title": "Create an API key",
+      "actions": [
+        "A key is the credential your tool uses to connect to this site — like a pass."
+      ],
+      "anchor": "/tutorials/codex#key",
+      "shot_ids": [
+        "keys-create",
+        "keys-form-codex"
+      ]
+    },
+    {
+      "step": "install",
+      "title": "Install CC Switch and Codex",
+      "actions": [
+        "Both go on your own computer (not a phone). CC Switch is a small tool that puts your key into Codex in one click, so you never edit config files."
+      ],
+      "anchor": "/tutorials/codex#install",
+      "shot_ids": []
+    },
+    {
+      "step": "import",
+      "title": "Import into CC Switch",
+      "actions": [
+        "Back on this site, import the key you just created — no typing addresses or keys by hand."
+      ],
+      "anchor": "/tutorials/codex#import",
+      "shot_ids": [
+        "keys-import-codex",
+        "ccswitch-import"
+      ]
+    },
+    {
+      "step": "enable",
+      "title": "Enable it and start using it",
+      "actions": [
+        "Importing only adds the settings. You still have to enable them."
+      ],
+      "anchor": "/tutorials/codex#enable",
+      "shot_ids": [
+        "ccswitch-enable"
+      ]
+    },
+    {
+      "step": "verify",
+      "title": "Send one message to confirm",
+      "actions": [
+        "A last check that the tool and this site both work."
+      ],
+      "anchor": "/tutorials/codex#verify",
+      "shot_ids": [
+        "usage"
+      ]
+    }
+  ]
+}

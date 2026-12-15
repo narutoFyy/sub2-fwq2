@@ -2,9 +2,11 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
@@ -43,6 +45,16 @@ func (r *apiKeyRepository) setExtraGroupIDs(ctx context.Context, keyID int64, id
 	query := `UPDATE api_keys SET extra_group_ids = $1 WHERE id = $2`
 	if value != nil {
 		query = `UPDATE api_keys SET extra_group_ids = $1::jsonb WHERE id = $2`
+	}
+	if tx := dbent.TxFromContext(ctx); tx != nil {
+		var result sql.Result
+		if err := tx.Client().Driver().Exec(ctx, query, []any{value, keyID}, &result); err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return fmt.Errorf("api key repository: group update failed")
+		}
+		return nil
 	}
 	_, err := r.sql.ExecContext(ctx, query, value, keyID)
 	return err

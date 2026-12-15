@@ -10,6 +10,8 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/ent/redeemcode"
+	"github.com/Wei-Shaw/sub2api/internal/assistant"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -412,6 +414,43 @@ func (s *RedeemService) RedeemForAdminFulfillment(ctx context.Context, userID in
 }
 
 func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, rateLimitPolicy redeemRateLimitPolicy) (*RedeemCode, error) {
+	return s.redeemChecked(ctx, userID, code, rateLimitPolicy, nil)
+}
+
+func (s *RedeemService) AssistantPreview(ctx context.Context, a assistant.AuthSubject, code string) (assistant.Preview, error) {
+	if !a.Valid() || code == "" || len(code) > 128 {
+		return assistant.Preview{}, assistant.ErrInvalid
+	}
+	if e := s.checkRedeemRateLimit(ctx, a.UserID); e != nil {
+		return assistant.Preview{}, e
+	}
+	rec, e := s.redeemRepo.GetByCode(ctx, code)
+	if e != nil && !errors.Is(e, ErrRedeemCodeNotFound) {
+		return assistant.Preview{}, assistant.ErrUnavailable
+	}
+	if e != nil || rec == nil || !rec.CanUse() || rec.Type != RedeemTypeBalance || !(rec.Value > 0) {
+		s.incrementRedeemErrorCount(ctx, a.UserID)
+		if rec != nil && rec.Type == RedeemTypeBalance && rec.Value > 0 {
+			if rec.IsUsed() {
+				return assistant.Preview{}, ErrRedeemCodeUsed
+			}
+			if rec.IsExpired() {
+				return assistant.Preview{}, ErrRedeemCodeExpired
+			}
+		}
+		return assistant.Preview{}, assistant.ErrInvalid
+	}
+	return assistant.Preview{ID: rec.ID, Value: rec.Value, ExpiresAt: rec.ExpiresAt}, nil
+}
+
+func (s *RedeemService) AssistantRedeem(ctx context.Context, a assistant.AuthSubject, code string, snapshot assistant.Preview) error {
+	if !a.Valid() {
+		return assistant.ErrInvalid
+	}
+	_, e := s.redeemChecked(ctx, a.UserID, code, enforceRedeemRateLimit, &snapshot)
+	return e
+}
+func (s *RedeemService) redeemChecked(ctx context.Context, userID int64, code string, rateLimitPolicy redeemRateLimitPolicy, preview *assistant.Preview) (*RedeemCode, error) {
 	if rateLimitPolicy == enforceRedeemRateLimit {
 		if err := s.checkRedeemRateLimit(ctx, userID); err != nil {
 			return nil, err
@@ -419,10 +458,14 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 	}
 
 	// 获取分布式锁，防止同一兑换码并发使用
-	if !s.acquireRedeemLock(ctx, code) {
-		return nil, ErrRedeemCodeLocked
+	// Assistant confirmations use the atomic conditional UPDATE below.
+	// Do not place their code in the legacy Redis lock key.
+	if preview == nil {
+		if !s.acquireRedeemLock(ctx, code) {
+			return nil, ErrRedeemCodeLocked
+		}
+		defer s.releaseRedeemLock(ctx, code)
 	}
-	defer s.releaseRedeemLock(ctx, code)
 
 	// 查找兑换码
 	redeemCode, err := s.redeemRepo.GetByCode(ctx, code)
@@ -479,7 +522,26 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 
 	// 【关键】先标记兑换码为已使用，确保并发安全
 	// 利用数据库乐观锁（WHERE status = 'unused'）保证原子性
-	if err := s.redeemRepo.Use(txCtx, redeemCode.ID, userID); err != nil {
+	if preview != nil {
+		if redeemCode.ID != preview.ID || redeemCode.Type != RedeemTypeBalance || !(preview.Value > 0) || redeemCode.Value != preview.Value {
+			return nil, assistant.ErrStale
+		}
+		now := time.Now()
+		update := tx.RedeemCode.Update().Where(redeemcode.IDEQ(preview.ID), redeemcode.CodeEQ(code),
+			redeemcode.TypeEQ(RedeemTypeBalance), redeemcode.ValueGT(0), redeemcode.ValueEQ(preview.Value), redeemcode.StatusEQ(StatusUnused))
+		if preview.ExpiresAt == nil {
+			update.Where(redeemcode.ExpiresAtIsNil())
+		} else {
+			update.Where(redeemcode.ExpiresAtEQ(*preview.ExpiresAt), redeemcode.ExpiresAtGT(now))
+		}
+		n, e := update.SetUsedBy(userID).SetUsedAt(now).SetStatus(StatusUsed).Save(txCtx)
+		if e != nil {
+			return nil, e
+		}
+		if n != 1 {
+			return nil, ErrRedeemCodeUsed
+		}
+	} else if err := s.redeemRepo.Use(txCtx, redeemCode.ID, userID); err != nil {
 		if errors.Is(err, ErrRedeemCodeNotFound) || errors.Is(err, ErrRedeemCodeUsed) {
 			return nil, ErrRedeemCodeUsed
 		}
@@ -543,6 +605,9 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 
 	// 提交事务
 	if err := tx.Commit(); err != nil {
+		if preview != nil {
+			return nil, assistant.ErrCommitUnknown
+		}
 		return nil, fmt.Errorf("commit transaction: %w", err)
 	}
 
@@ -555,6 +620,9 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 		s.tryAccrueAffiliateRebateForRedeem(ctx, userID, redeemCode.Value)
 	}
 
+	if preview != nil {
+		return redeemCode, nil
+	}
 	// 重新获取更新后的兑换码
 	redeemCode, err = s.redeemRepo.GetByID(ctx, redeemCode.ID)
 	if err != nil {

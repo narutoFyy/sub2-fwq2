@@ -43,7 +43,19 @@ func (r *apiKeyRepository) activeQuery() *dbent.APIKeyQuery {
 }
 
 func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) error {
-	builder := r.client.APIKey.Create().
+	// The assistant may already own a transaction for its durable receipt.
+	if len(key.ExtraGroupIDs) > 0 && dbent.TxFromContext(ctx) == nil && r.isPostgres() {
+		tx, err := r.client.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		if err = r.Create(dbent.NewTxContext(ctx, tx), key); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	builder := clientFromContext(ctx, r.client).APIKey.Create().
 		SetUserID(key.UserID).
 		SetKey(key.Key).
 		SetName(key.Name).

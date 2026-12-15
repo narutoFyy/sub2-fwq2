@@ -25,6 +25,12 @@ func RegisterUserRoutes(
 	// 用户管理面变更类操作入审计（含 TOTP 启用/禁用、step-up 验证、密码修改等安全事件）
 	authenticated.Use(gin.HandlerFunc(auditLog))
 	{
+		if h.Assistant != nil {
+			assist := authenticated.Group("/assistant", panelRateLimiter.Heavy())
+			assist.GET("/config", h.Assistant.Config)
+			assist.POST("/turn", h.Assistant.Turn)
+			assist.POST("/redeem-preview", h.Assistant.Preview)
+		}
 		// 降智雷达：用户只读查看按 OpenAI 分组汇总的检测结果。
 		radar := authenticated.Group("/model-radar")
 		{
@@ -91,7 +97,7 @@ func RegisterUserRoutes(
 		{
 			keys.GET("", h.APIKey.List)
 			keys.GET("/:id", h.APIKey.GetByID)
-			keys.POST("", h.APIKey.Create)
+			keys.POST("", h.Assistant.ConfirmKey, h.APIKey.Create)
 			keys.PUT("/:id", h.APIKey.Update)
 			keys.DELETE("/:id", h.APIKey.Delete)
 		}
@@ -136,7 +142,7 @@ func RegisterUserRoutes(
 		// 卡密兑换
 		redeem := authenticated.Group("/redeem")
 		{
-			redeem.POST("", h.Redeem.Redeem)
+			redeem.POST("", h.Assistant.ConfirmRedeem, h.Redeem.Redeem)
 			redeem.GET("/history", h.Redeem.GetHistory)
 		}
 
