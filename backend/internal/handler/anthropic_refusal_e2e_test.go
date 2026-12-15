@@ -299,14 +299,16 @@ func TestGatewayHandlerMessages_Dec04PiRefusalRetryBoundaries(t *testing.T) {
 
 	// Build ~126KB Anthropic request without metadata.user_id (reproducing pi/1.5.2)
 	longHistory := strings.Repeat("func helper() int { return 42 }\n", 3900) // ~125KB
-	buildBody := func(messages []map[string]any) []byte {
-		b, _ := json.Marshal(map[string]any{
+	type message map[string]string
+	buildBody := func(messages []message) []byte {
+		b, err := json.Marshal(map[string]any{
 			"model":      "claude-sonnet-4-5",
 			"max_tokens": 1024,
 			"stream":     true,
 			"system":     "You are a coding assistant.",
 			"messages":   messages,
 		})
+		require.NoError(t, err)
 		return b
 	}
 
@@ -329,13 +331,13 @@ func TestGatewayHandlerMessages_Dec04PiRefusalRetryBoundaries(t *testing.T) {
 		return rec, time.Since(start)
 	}
 
-	baseMsgs := []map[string]any{
+	baseMsgs := []message{
 		{"role": "user", "content": longHistory},
 		{"role": "assistant", "content": "Understood."},
 		{"role": "user", "content": "请继续分析这个流程好吗"},
 	}
 
-	require.Len(t, []rune(baseMsgs[2]["content"].(string)), 11)
+	require.Len(t, []rune(baseMsgs[2]["content"]), 11)
 	// 1. First request (11-char last user) -> reaches upstream once, receives SSE refusal.
 	rec1, _ := send(193, buildBody(baseMsgs))
 	require.Equal(t, http.StatusOK, rec1.Code)
@@ -350,38 +352,38 @@ func TestGatewayHandlerMessages_Dec04PiRefusalRetryBoundaries(t *testing.T) {
 	require.Less(t, dExact, 200*time.Millisecond)
 
 	// 2b. Replace the eleven-rune user turn with a single rune.
-	editedMsgs := []map[string]any{
+	editedMsgs := []message{
 		{"role": "user", "content": longHistory},
 		{"role": "assistant", "content": "Understood."},
 		{"role": "user", "content": "1"},
 	}
-	require.Len(t, []rune(editedMsgs[2]["content"].(string)), 1)
+	require.Len(t, []rune(editedMsgs[2]["content"]), 1)
 	recEdit, dEdit := send(193, buildBody(editedMsgs))
 	require.Equal(t, http.StatusForbidden, recEdit.Code)
 	require.Equal(t, int32(1), upstream.calls.Load())
 	require.Less(t, dEdit, 200*time.Millisecond)
 
 	// 2c. Append single 1-char user turn -> blocked locally with 403.
-	appendUserMsgs := append(append([]map[string]any(nil), baseMsgs...), map[string]any{"role": "user", "content": "1"})
-	require.Len(t, []rune(appendUserMsgs[len(appendUserMsgs)-1]["content"].(string)), 1)
+	appendUserMsgs := append(append([]message(nil), baseMsgs...), message{"role": "user", "content": "1"})
+	require.Len(t, []rune(appendUserMsgs[len(appendUserMsgs)-1]["content"]), 1)
 	recAppendUser, dAppendUser := send(193, buildBody(appendUserMsgs))
 	require.Less(t, dAppendUser, 200*time.Millisecond)
 	require.Equal(t, http.StatusForbidden, recAppendUser.Code)
 	require.Equal(t, int32(1), upstream.calls.Load())
 
 	// 2d. Append assistant + 1-char user turn -> blocked locally with 403.
-	appendTurnMsgs := append(append([]map[string]any(nil), baseMsgs...),
-		map[string]any{"role": "assistant", "content": "I cannot help with that."},
-		map[string]any{"role": "user", "content": "1"},
+	appendTurnMsgs := append(append([]message(nil), baseMsgs...),
+		message{"role": "assistant", "content": "I cannot help with that."},
+		message{"role": "user", "content": "1"},
 	)
-	require.Len(t, []rune(appendTurnMsgs[len(appendTurnMsgs)-1]["content"].(string)), 1)
+	require.Len(t, []rune(appendTurnMsgs[len(appendTurnMsgs)-1]["content"]), 1)
 	recAppendTurn, dAppendTurn := send(193, buildBody(appendTurnMsgs))
 	require.Less(t, dAppendTurn, 200*time.Millisecond)
 	require.Equal(t, http.StatusForbidden, recAppendTurn.Code)
 	require.Equal(t, int32(1), upstream.calls.Load())
 
 	// 2e. Same user + same system starting a brand-new benign session -> ALLOWED!
-	newSessionMsgs := []map[string]any{
+	newSessionMsgs := []message{
 		{"role": "user", "content": "Hello, help me write a Go HTTP server."},
 	}
 	recNewSession, dNew := send(193, buildBody(newSessionMsgs))
@@ -395,10 +397,10 @@ func TestGatewayHandlerMessages_Dec04PiRefusalRetryBoundaries(t *testing.T) {
 	require.Equal(t, int32(3), upstream.calls.Load())
 	// Two independent upstream refusals for this key activate cooldown. A fresh
 	// user gets one upstream call on a single-turn request, then local replay protection.
-	cooldown, _ := send(193, buildBody([]map[string]any{{"role": "user", "content": "A new question"}}))
+	cooldown, _ := send(193, buildBody([]message{{"role": "user", "content": "A new question"}}))
 	require.Equal(t, http.StatusForbidden, cooldown.Code)
 	require.Equal(t, int32(3), upstream.calls.Load())
-	oneTurn := buildBody([]map[string]any{{"role": "user", "content": "Initial question"}})
+	oneTurn := buildBody([]message{{"role": "user", "content": "Initial question"}})
 	first, _ := send(195, oneTurn)
 	require.Equal(t, http.StatusOK, first.Code)
 	require.Equal(t, int32(4), upstream.calls.Load())

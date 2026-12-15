@@ -18,6 +18,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCompatRefusalDecisionBinding(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	require.Nil(t, compatRefusalDecision(nil, nil))
+	require.Nil(t, compatRefusalDecision(c, nil))
+
+	for _, invalid := range []any{"wrong type", (func([]byte) *AnthropicRefusalDecision)(nil)} {
+		c.Set("sub2api.claude_preflight", invalid)
+		decision := compatRefusalDecision(c, nil)
+		require.NotNil(t, decision)
+		require.True(t, decision.Blocked)
+		require.Equal(t, http.StatusInternalServerError, decision.StatusCode)
+	}
+
+	want := &AnthropicRefusalDecision{Blocked: true, StatusCode: http.StatusForbidden}
+	BindCompatRefusalPreflight(c, func(body []byte) *AnthropicRefusalDecision {
+		require.Equal(t, "payload", string(body))
+		return want
+	})
+	require.Same(t, want, compatRefusalDecision(c, []byte("payload")))
+}
+
 type memoryRefusalLockCache struct {
 	mu     sync.Mutex
 	hashes map[string]struct{}
@@ -599,8 +620,11 @@ func TestRefusalCompleteEventBeforeFirstRead(t *testing.T) {
 	rest, err := io.ReadAll(r)
 	require.NoError(t, err)
 	require.Equal(t, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"}}\n\n", string(one)+string(rest))
-	_, err = io.ReadAll(newAnthropicEventReader(strings.NewReader("data: {\n"), nil))
-	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	for _, truncated := range []string{"data: {\n", "data: [DONE]\n", "data: {\"type\":\"message_stop\"}\n"} {
+		out, err := io.ReadAll(newAnthropicEventReader(strings.NewReader(truncated), nil))
+		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		require.Empty(t, out)
+	}
 }
 
 func TestRefusalRedactionHeaderAndNestedBudgets(t *testing.T) {

@@ -249,11 +249,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	} else if apiKey.Group != nil {
 		preCheckPlatform = apiKey.Group.Platform
 	}
-	if preCheckPlatform == service.PlatformAntigravity || preCheckPlatform == "" {
+	switch preCheckPlatform {
+	case service.PlatformAntigravity, "":
 		service.BindCompatRefusalPreflight(c, func([]byte) *service.AnthropicRefusalDecision {
 			return h.anthropicPreflight(c, apiKey, subject.UserID, reqModel, body, body)
 		})
-	} else if preCheckPlatform == service.PlatformAnthropic {
+	case service.PlatformAnthropic:
 		if d := h.anthropicPreflight(c, apiKey, subject.UserID, reqModel, body, body); d != nil && d.Blocked {
 			h.errorResponse(c, d.StatusCode, d.ErrorCode, d.Message)
 			return

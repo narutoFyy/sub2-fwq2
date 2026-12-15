@@ -877,13 +877,24 @@ func buildAnthropicRefusalSafeExcerpt(body []byte, category, explanation string)
 func BindCompatRefusalPreflight(c *gin.Context, check func([]byte) *AnthropicRefusalDecision) {
 	c.Set("sub2api.claude_preflight", check)
 }
+
 func compatRefusalDecision(c *gin.Context, body []byte) *AnthropicRefusalDecision {
-	if c != nil {
-		if v, ok := c.Get("sub2api.claude_preflight"); ok {
-			return v.(func([]byte) *AnthropicRefusalDecision)(body)
+	if c == nil {
+		return nil
+	}
+	v, bound := c.Get("sub2api.claude_preflight")
+	if !bound {
+		return nil
+	}
+	check, ok := v.(func([]byte) *AnthropicRefusalDecision)
+	if !ok || check == nil {
+		// A broken binding must not silently bypass a required preflight.
+		return &AnthropicRefusalDecision{
+			Blocked: true, StatusCode: http.StatusInternalServerError,
+			ErrorCode: "api_error", Message: "Request preflight unavailable",
 		}
 	}
-	return nil
+	return check(body)
 }
 
 func checkNativeClaudePreflight(c *gin.Context, body []byte) error {

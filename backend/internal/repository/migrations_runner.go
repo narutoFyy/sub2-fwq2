@@ -263,8 +263,8 @@ func applyMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 			return fmt.Errorf("begin migration %s: %w", name, err)
 		}
 
-		// 执行迁移 SQL
-		if _, err := tx.ExecContext(ctx, content); err != nil {
+		// 首次应用时记录 SHA-256，后续启动时校验已应用迁移的一致性。
+		if _, err := tx.ExecContext(ctx, content); err != nil { //nolint:gosec // G701: SQL comes from compile-time embedded migrations.FS verified by SHA-256, not user input
 			_ = tx.Rollback()
 			return fmt.Errorf("apply migration %s: %w", name, err)
 		}

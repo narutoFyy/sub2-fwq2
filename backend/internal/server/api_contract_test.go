@@ -353,6 +353,7 @@ func TestAPIContracts(t *testing.T) {
 						"name": "Group One",
 						"description": "desc",
 						"platform": "anthropic",
+						"model_families": ["claude"],
 						"rate_multiplier": 1.5,
 						"peak_rate_enabled": false,
 						"peak_start": "",
@@ -1395,7 +1396,14 @@ func TestAPIContracts(t *testing.T) {
 			}`,
 		},
 		{
-			name:   "POST /api/v1/admin/accounts/bulk-update",
+			name: "POST /api/v1/admin/accounts/bulk-update",
+			setup: func(t *testing.T, deps *contractDeps) {
+				t.Helper()
+				deps.accountRepo.accounts = map[int64]*service.Account{
+					101: {ID: 101, Status: service.StatusActive, Schedulable: true},
+					102: {ID: 102, Status: service.StatusActive, Schedulable: true},
+				}
+			},
 			method: http.MethodPost,
 			path:   "/api/v1/admin/accounts/bulk-update",
 			body:   `{"account_ids":[101,102],"schedulable":false}`,
@@ -1439,6 +1447,7 @@ type contractDeps struct {
 	router      http.Handler
 	cfg         *config.Config
 	apiKeyRepo  *stubApiKeyRepo
+	accountRepo *stubAccountRepo
 	groupRepo   *stubGroupRepo
 	userSubRepo *stubUserSubscriptionRepo
 	usageRepo   *stubUsageLogRepo
@@ -1560,6 +1569,7 @@ func newContractDeps(t *testing.T) *contractDeps {
 		router:      r,
 		cfg:         cfg,
 		apiKeyRepo:  apiKeyRepo,
+		accountRepo: &accountRepo,
 		groupRepo:   groupRepo,
 		userSubRepo: userSubRepo,
 		usageRepo:   usageRepo,
@@ -1872,6 +1882,7 @@ func (stubGroupRepo) CreateFromSource(ctx context.Context, group *service.Group,
 }
 
 type stubAccountRepo struct {
+	accounts      map[int64]*service.Account
 	bulkUpdateIDs []int64
 }
 
@@ -1888,7 +1899,13 @@ func (s *stubAccountRepo) GetByID(ctx context.Context, id int64) (*service.Accou
 }
 
 func (s *stubAccountRepo) GetByIDs(ctx context.Context, ids []int64) ([]*service.Account, error) {
-	return nil, errors.New("not implemented")
+	accounts := make([]*service.Account, 0, len(ids))
+	for _, id := range ids {
+		if account := s.accounts[id]; account != nil {
+			accounts = append(accounts, account)
+		}
+	}
+	return accounts, nil
 }
 
 func (s *stubAccountRepo) ExistsByID(ctx context.Context, id int64) (bool, error) {

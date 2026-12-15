@@ -12,6 +12,14 @@ func selTestGroup(id int64, platform string) *Group {
 	return &Group{ID: id, Platform: platform, Status: StatusActive}
 }
 
+func capabilityGroup(id int64, platform, name string, models ...string) *Group {
+	return &Group{
+		ID: id, Name: name, Platform: platform, Status: StatusActive,
+		RoutableModels: models,
+		ModelFamilies:  ModelFamiliesForModels(models, platform),
+	}
+}
+
 func TestSelectGroupForModel(t *testing.T) {
 	claude := selTestGroup(1, PlatformAnthropic)
 	gpt := selTestGroup(2, PlatformOpenAI)

@@ -97,7 +97,7 @@ func TestClaudeCompatJSONBodyReachesStreamingClients(t *testing.T) {
 			resp := &http.Response{Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(raw))}
 			s := &GatewayService{}
 			require.NoError(t, s.prepareClaudeCompatSuccess(c.Request.Context(), c, resp, 1))
-			defer resp.Body.Close()
+			defer func() { require.NoError(t, resp.Body.Close()) }()
 			var res *ForwardResult
 			var err error
 			if path == "/v1/responses" {
@@ -118,13 +118,13 @@ func TestClaudeCompatJSONBodyReachesStreamingClients(t *testing.T) {
 				if path == "/v1/responses" {
 					switch evt.Get("type").String() {
 					case "response.output_text.delta":
-						text.WriteString(evt.Get("delta").String())
+						_, _ = text.WriteString(evt.Get("delta").String())
 					case "response.reasoning_summary_text.delta":
-						summary.WriteString(evt.Get("delta").String())
+						_, _ = summary.WriteString(evt.Get("delta").String())
 					}
 				} else {
-					text.WriteString(evt.Get("choices.0.delta.content").String())
-					summary.WriteString(evt.Get("choices.0.delta.reasoning_content").String())
+					_, _ = text.WriteString(evt.Get("choices.0.delta.content").String())
+					_, _ = summary.WriteString(evt.Get("choices.0.delta.reasoning_content").String())
 				}
 			}
 			require.Equal(t, "hello 世界!", text.String())

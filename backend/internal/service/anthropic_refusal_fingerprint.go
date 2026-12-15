@@ -135,9 +135,6 @@ func ComputeAnthropicRefusalFingerprints(body []byte) AnthropicRefusalFingerprin
 				if endDelim, ok := endTok.(json.Delim); !ok || endDelim != ']' {
 					return AnthropicRefusalFingerprints{}
 				}
-			} else {
-				// Drain remaining messages array tokens? No, stop immediately to stay bounded.
-				break
 			}
 		default:
 			if err := skipDecoderValue(dec, 0, &topBudget); err != nil {

@@ -21,6 +21,10 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+// Match the upstream Retry-After field or its standalone fixture value.
+// Random response IDs and timestamps can also contain the digits 357.
+const upstreamRetryAfterPattern = `(?i)retry-after|\b357\b`
+
 type overloadFixHTTPUpstream struct {
 	HTTPUpstream
 	mu  sync.Mutex
@@ -99,7 +103,7 @@ func TestSanitizeOpenAIResponseFailedEventForClient_StripsHeadersAndPreservesNon
 		require.Equal(t, "server_error", gjson.GetBytes(sanitized, "error.code").String())
 		require.False(t, gjson.GetBytes(sanitized, "response.error.headers").Exists())
 		require.False(t, gjson.GetBytes(sanitized, "error.headers").Exists())
-		require.NotContains(t, string(sanitized), "357")
+		require.NotRegexp(t, upstreamRetryAfterPattern, string(sanitized))
 		require.NotContains(t, string(sanitized), "retry-after")
 	})
 
@@ -119,7 +123,7 @@ func TestSanitizeOpenAIResponseFailedEventForClient_StripsHeadersAndPreservesNon
 		require.Equal(t, "rate_limit_exceeded", gjson.GetBytes(sanitized, "response.error.code").String())
 		require.False(t, gjson.GetBytes(sanitized, "response.error.headers").Exists())
 		require.False(t, gjson.GetBytes(sanitized, "error.headers").Exists())
-		require.NotContains(t, string(sanitized), "357")
+		require.NotRegexp(t, upstreamRetryAfterPattern, string(sanitized))
 	})
 }
 
@@ -130,7 +134,7 @@ func TestBuildOpenAIResponseFailedSSE_SanitizesCapacityCodeAndOmitsHeaders(t *te
 		dataLine := strings.TrimPrefix(strings.Split(strings.TrimSpace(sse), "\n")[1], "data: ")
 		require.Equal(t, "server_error", gjson.Get(dataLine, "response.error.code").String())
 		require.False(t, gjson.Get(dataLine, "response.error.headers").Exists())
-		require.NotContains(t, sse, "357")
+		require.NotRegexp(t, upstreamRetryAfterPattern, sse)
 		require.NotContains(t, sse, "retry-after")
 	})
 
@@ -148,7 +152,7 @@ func TestBuildOpenAIResponseFailedSSE_SanitizesCapacityCodeAndOmitsHeaders(t *te
 		dataLine := strings.TrimPrefix(strings.Split(strings.TrimSpace(sse), "\n")[1], "data: ")
 		require.Equal(t, "rate_limit_exceeded", gjson.Get(dataLine, "response.error.code").String())
 		require.False(t, gjson.Get(dataLine, "response.error.headers").Exists())
-		require.NotContains(t, sse, "357")
+		require.NotRegexp(t, upstreamRetryAfterPattern, sse)
 	})
 
 	t.Run("empty_source_defaults_to_upstream_error", func(t *testing.T) {
@@ -167,19 +171,19 @@ func TestSanitizeOpenAIErrorOrFailedEventForWSClient_StripsHeadersAndRewritesCap
 	)
 	require.Equal(t, "server_error", gjson.GetBytes(failedFrame, "response.error.code").String())
 	require.False(t, gjson.GetBytes(failedFrame, "response.error.headers").Exists())
-	require.NotContains(t, string(failedFrame), "357")
+	require.NotRegexp(t, upstreamRetryAfterPattern, string(failedFrame))
 
 	rawErrFrame := []byte(`{"type":"error","error":{"code":"server_is_overloaded","message":"overloaded","headers":{"retry-after":"357"}}}`)
 	cleanedErr := sanitizeOpenAIErrorOrFailedEventForWSClient(rawErrFrame, "error")
 	require.Equal(t, "server_error", gjson.GetBytes(cleanedErr, "error.code").String())
 	require.False(t, gjson.GetBytes(cleanedErr, "error.headers").Exists())
-	require.NotContains(t, string(cleanedErr), "357")
+	require.NotRegexp(t, upstreamRetryAfterPattern, string(cleanedErr))
 
 	rlFrame := []byte(`{"type":"response.failed","response":{"id":"resp_rl","status":"failed","error":{"code":"rate_limit_exceeded","headers":{"retry-after":"357"}}}}`)
 	cleanedRL := sanitizeOpenAIErrorOrFailedEventForWSClient(rlFrame, "response.failed")
 	require.Equal(t, "rate_limit_exceeded", gjson.GetBytes(cleanedRL, "response.error.code").String())
 	require.False(t, gjson.GetBytes(cleanedRL, "response.error.headers").Exists())
-	require.NotContains(t, string(cleanedRL), "357")
+	require.NotRegexp(t, upstreamRetryAfterPattern, string(cleanedRL))
 }
 
 func TestOpenAIStreamPreOutput_EmptyEncryptedReasoningDoneAndWebSearch(t *testing.T) {
@@ -389,7 +393,7 @@ func TestOpenAIStreamPostOutput_OverloadSuppressesFailoverAndStripsHeaders(t *te
 			require.Contains(t, out, `"code":"server_error"`)
 			require.NotContains(t, out, `"headers"`)
 			require.NotContains(t, out, "retry-after")
-			require.NotContains(t, out, "357")
+			require.NotRegexp(t, upstreamRetryAfterPattern, out)
 		})
 	}
 }
@@ -542,7 +546,7 @@ func TestForwardAsChatCompletions_SmallBodyZeroTokenKeepaliveOverloadFailoverAnd
 		require.Contains(t, body, "partial text")
 		require.Contains(t, body, `"code":"server_error"`)
 		require.Contains(t, body, "data: [DONE]\n\n")
-		require.NotContains(t, body, "357")
+		require.NotRegexp(t, upstreamRetryAfterPattern, body)
 		require.NotContains(t, body, `"headers"`)
 	})
 }

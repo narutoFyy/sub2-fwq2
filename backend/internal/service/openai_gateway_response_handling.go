@@ -2143,13 +2143,6 @@ func deleteFailedResponseErrorFields(payload []byte, marker []byte, paths ...str
 	return updated
 }
 
-func stripFailedResponseErrorFieldForClient(payload, marker []byte, path string) []byte {
-	if gjson.GetBytes(payload, "status").String() != "failed" {
-		return payload
-	}
-	return deleteFailedResponseErrorFields(payload, marker, path)
-}
-
 // stripOpenAISafetyReviewDetailsForClient removes the upstream safety-review body
 // from a client-visible response.failed / error event. A shared OAuth account can
 // return an explanation that belongs to another downstream user's session; the
@@ -2174,18 +2167,6 @@ func stripOpenAISafetyReviewDetailsForClientEvent(payload []byte, eventType stri
 // for upstream-account cooldown windows after capacity-shedding or mid-stream errors.
 func stripOpenAIErrorHeadersForClientEvent(payload []byte, eventType string) ([]byte, bool) {
 	return deleteJSONPathsIfPresentForClientEvent(payload, eventType, []byte("headers"), openAIErrorHeadersPaths)
-}
-
-// stripOpenAISafetyReviewDetailsFromFailedResponseForClient is the non-streaming
-// counterpart: payload is a bare Responses object, stripped only when failed.
-func stripOpenAISafetyReviewDetailsFromFailedResponseForClient(payload []byte) []byte {
-	return stripFailedResponseErrorFieldForClient(payload, []byte("misalignment"), "error.misalignment")
-}
-
-// stripOpenAIErrorHeadersFromFailedResponseForClient is the non-streaming
-// counterpart for error.headers on a failed Responses object.
-func stripOpenAIErrorHeadersFromFailedResponseForClient(payload []byte) []byte {
-	return stripFailedResponseErrorFieldForClient(payload, []byte("headers"), "error.headers")
 }
 
 // sanitizeOpenAIFailedResponseForClient sanitizes a non-streaming or WS-to-HTTP

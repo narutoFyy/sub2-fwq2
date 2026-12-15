@@ -278,7 +278,8 @@ func (s *AntigravityGatewayService) prepareAntigravityCompatCall(
 	if strings.HasPrefix(strings.ToLower(mappedModel), "claude") {
 		c.Set("sub2api.claude_account", account.ID)
 		if d := compatRefusalDecision(c, request.claudeBody); d != nil && d.Blocked {
-			s.writeAntigravityCompatError(c, d.StatusCode, d.ErrorCode, d.Message)
+			// The helper returns a generic error. Preserve the typed refusal for the caller.
+			_ = s.writeAntigravityCompatError(c, d.StatusCode, d.ErrorCode, d.Message)
 			return nil, &AnthropicRefusalForwardedError{StatusCode: d.StatusCode, Category: d.Category}
 		}
 	}
@@ -514,7 +515,8 @@ func (s *AntigravityGatewayService) handleAntigravityCompatHTTPError(
 	body := s.readUpstreamErrorBody(resp)
 	if strings.HasPrefix(strings.ToLower(call.billingModel), "claude") {
 		if info, ok := NotifyAnthropicRefusalOnErrorBody(ctx, c, body, account.ID); ok {
-			s.writeAntigravityCompatError(c, mapUpstreamStatusCode(resp.StatusCode), AnthropicRefusalBlockedErrorCode, sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(body)))
+			// The helper returns a generic error. Preserve the typed refusal for the caller.
+			_ = s.writeAntigravityCompatError(c, mapUpstreamStatusCode(resp.StatusCode), AnthropicRefusalBlockedErrorCode, sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(body)))
 			return &AnthropicRefusalForwardedError{StatusCode: resp.StatusCode, Category: info.Category}
 		}
 	}

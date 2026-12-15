@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
@@ -23,6 +24,8 @@ type anthropicEventReader struct {
 	pending  *bytes.Reader
 	observe  func(string)
 	terminal bool
+	// The passthrough keepalive timer runs outside the scanner goroutine.
+	partial atomic.Bool
 }
 
 func newAnthropicEventReader(body io.Reader, cfg *config.Config) *anthropicEventReader {
@@ -49,6 +52,9 @@ func (r *anthropicEventReader) Read(dst []byte) (int, error) {
 	for r.scanner.Scan() {
 		line := r.scanner.Text()
 		if line != "" {
+			if len(lines) == 0 {
+				r.partial.Store(true)
+			}
 			lines = append(lines, line)
 			if value, ok := extractAnthropicSSEDataLine(line); ok {
 				data = append(data, value)
@@ -58,8 +64,8 @@ func (r *anthropicEventReader) Read(dst []byte) (int, error) {
 		var out strings.Builder
 		if len(data) <= 1 {
 			for _, v := range lines {
-				out.WriteString(v)
-				out.WriteByte('\n')
+				_, _ = out.WriteString(v)
+				_ = out.WriteByte('\n')
 			}
 		} else {
 			var compact bytes.Buffer
@@ -75,15 +81,16 @@ func (r *anthropicEventReader) Read(dst []byte) (int, error) {
 					v = "data: " + compact.String()
 					wrote = true
 				}
-				out.WriteString(v)
-				out.WriteByte('\n')
+				_, _ = out.WriteString(v)
+				_ = out.WriteByte('\n')
 			}
 		}
-		out.WriteByte('\n')
+		_ = out.WriteByte('\n')
 		if r.observe != nil && len(data) > 0 {
 			r.observe(strings.Join(data, "\n"))
 		}
 		r.pending = bytes.NewReader([]byte(out.String()))
+		r.partial.Store(false)
 		return r.pending.Read(dst)
 	}
 	if err := r.scanner.Err(); err != nil {

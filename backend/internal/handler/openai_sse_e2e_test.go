@@ -389,7 +389,7 @@ func TestOpenAISSEE2E_KeepaliveCommittedFailoverWireProtocols(t *testing.T) {
 						require.Contains(t, rawBody, "hello from acc2")
 						require.NotContains(t, rawBody, "slow_down")
 						require.NotContains(t, rawBody, "server_is_overloaded")
-						require.NotContains(t, rawBody, "357")
+						require.NotRegexp(t, upstreamRetryAfterPattern, rawBody)
 						require.NotContains(t, rawBody, "response.failed")
 						if ep.isChat {
 							doneCount := 0
@@ -417,7 +417,7 @@ func TestOpenAISSEE2E_KeepaliveCommittedFailoverWireProtocols(t *testing.T) {
 						// account2_non_retryable_400, account2_local_policy_block, all_accounts_exhausted
 						require.NotContains(t, rawBody, "slow_down")
 						require.NotContains(t, rawBody, "server_is_overloaded")
-						require.NotContains(t, rawBody, "357")
+						require.NotRegexp(t, upstreamRetryAfterPattern, rawBody)
 						if ep.isChat {
 							doneCount := 0
 							errFrames := 0

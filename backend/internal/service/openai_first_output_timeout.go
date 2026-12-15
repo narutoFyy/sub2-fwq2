@@ -138,13 +138,6 @@ func (b *openAICompactStageBuffer) len() int {
 	return len(b.data)
 }
 
-func (b *openAICompactStageBuffer) cap() int {
-	if b == nil {
-		return 0
-	}
-	return cap(b.data)
-}
-
 func (b *openAICompactStageBuffer) hasCompletedEvents() bool {
 	return b != nil && b.eventStart > 0
 }
@@ -190,10 +183,6 @@ func (b *openAICompactStageBuffer) appendLine(line string) {
 
 func (b *openAICompactStageBuffer) markEventComplete() {
 	b.eventStart = len(b.data)
-}
-
-func (b *openAICompactStageBuffer) bytes() []byte {
-	return b.data
 }
 
 func (b *openAICompactStageBuffer) completedBytes() []byte {

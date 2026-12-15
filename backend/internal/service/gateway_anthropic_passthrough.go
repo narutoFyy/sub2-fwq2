@@ -426,7 +426,8 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	clientDisconnected := false
 	sawTerminalEvent := false
 
-	scanner := bufio.NewScanner(newAnthropicEventReader(resp.Body, s.cfg))
+	eventReader := newAnthropicEventReader(resp.Body, s.cfg)
+	scanner := bufio.NewScanner(eventReader)
 	maxLineSize := defaultMaxLineSize
 	if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
 		maxLineSize = s.cfg.Gateway.MaxLineSize
@@ -625,7 +626,8 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 			if clientDisconnected {
 				continue
 			}
-			if inPartialEvent {
+			// The reader buffers a multiline event before the first downstream line.
+			if inPartialEvent || eventReader.partial.Load() {
 				resetKeepaliveTimer()
 				continue
 			}

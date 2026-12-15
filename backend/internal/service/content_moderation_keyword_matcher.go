@@ -77,10 +77,10 @@ func normalizeModerationWhitespace(text string, keepLines bool) string {
 			continue
 		}
 		if separator != 0 && b.Len() > 0 {
-			b.WriteByte(separator)
+			_ = b.WriteByte(separator)
 		}
 		separator = 0
-		b.WriteRune(r)
+		_, _ = b.WriteRune(r)
 	}
 	return strings.ToLower(strings.TrimSpace(b.String()))
 }
@@ -109,7 +109,7 @@ func compactModerationKeywordText(normalized string) string {
 		if unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) {
 			continue
 		}
-		b.WriteRune(r)
+		_, _ = b.WriteRune(r)
 	}
 	return b.String()
 }

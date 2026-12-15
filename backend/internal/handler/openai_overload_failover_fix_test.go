@@ -23,6 +23,10 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 )
 
+// Match the upstream Retry-After field or its standalone fixture value.
+// Random response IDs and timestamps can also contain the digits 357.
+const upstreamRetryAfterPattern = `(?i)retry-after|\b357\b`
+
 type overloadFixAccountRepo struct {
 	openAIImagesFailoverAccountRepo
 }
@@ -222,7 +226,7 @@ func TestOpenAIGatewayHandlerResponses_EmptyEncryptedReasoningAndDoneKeepaliveFa
 			require.Contains(t, body, "recovered from account 2")
 			require.Contains(t, body, "response.completed")
 			require.NotContains(t, body, "server_is_overloaded")
-			require.NotContains(t, body, "357")
+			require.NotRegexp(t, upstreamRetryAfterPattern, body)
 			require.NotContains(t, body, "response.failed")
 		})
 	}
@@ -270,7 +274,7 @@ func TestOpenAIGatewayHandlerResponses_AfterVisibleDeltaStripsRetryAfterHeaders(
 	require.Equal(t, []int64{1}, upstream.callIDs(), "post-output overload must not switch accounts")
 	require.Contains(t, body, "partial text")
 	require.Contains(t, body, `"code":"server_error"`)
-	require.NotContains(t, body, "357")
+	require.NotRegexp(t, upstreamRetryAfterPattern, body)
 	require.NotContains(t, body, `"headers"`)
 }
 
@@ -354,7 +358,7 @@ func TestOpenAIGatewayHandlerChatCompletions_SmallBodyZeroTokenKeepaliveFailover
 	require.Equal(t, 1, strings.Count(body, `"role":"assistant"`))
 	require.Contains(t, body, "data: [DONE]\n\n")
 	require.NotContains(t, body, "server_is_overloaded")
-	require.NotContains(t, body, "357")
+	require.NotRegexp(t, upstreamRetryAfterPattern, body)
 }
 
 func TestOpenAIGatewayHandlerChatCompletions_MidStreamOverloadSanitizesCodeAndEndsDone(t *testing.T) {
@@ -394,7 +398,7 @@ func TestOpenAIGatewayHandlerChatCompletions_MidStreamOverloadSanitizesCodeAndEn
 	require.Contains(t, body, "partial chat")
 	require.Contains(t, body, `"code":"server_error"`)
 	require.Contains(t, body, "data: [DONE]\n\n")
-	require.NotContains(t, body, "357")
+	require.NotRegexp(t, upstreamRetryAfterPattern, body)
 	require.NotContains(t, body, `"headers"`)
 }
 
@@ -450,5 +454,5 @@ func TestOpenAIGatewayHandlerChatCompletions_KeepaliveExhaustedOverloadIncludesC
 	require.Contains(t, body, `"code":"server_error"`)
 	require.Contains(t, body, "data: [DONE]\n\n")
 	require.NotContains(t, body, "server_is_overloaded")
-	require.NotContains(t, body, "357")
+	require.NotRegexp(t, upstreamRetryAfterPattern, body)
 }

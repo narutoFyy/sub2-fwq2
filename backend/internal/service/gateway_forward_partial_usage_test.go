@@ -321,6 +321,7 @@ func TestGatewayService_AnthropicAPIKeyPassthrough_ForwardStreamMissingTerminalP
 		"",
 		`data: {"type":"message_delta","usage":{"output_tokens":3}}`,
 		"",
+		"",
 	}, "\n")
 	upstream := &anthropicHTTPUpstreamRecorder{resp: &http.Response{
 		StatusCode: http.StatusOK,

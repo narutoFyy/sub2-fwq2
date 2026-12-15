@@ -1229,7 +1229,9 @@ func TestStreamUpstreamResponse_UsageAndFirstToken(t *testing.T) {
 	go func() {
 		defer func() { _ = pw.Close() }()
 		fmt.Fprintln(pw, `data: {"usage":{"input_tokens":1,"output_tokens":2,"cache_read_input_tokens":3,"cache_creation_input_tokens":4}}`)
+		fmt.Fprintln(pw)
 		fmt.Fprintln(pw, `data: {"usage":{"output_tokens":5}}`)
+		fmt.Fprintln(pw)
 	}()
 
 	start := time.Now().Add(-10 * time.Millisecond)

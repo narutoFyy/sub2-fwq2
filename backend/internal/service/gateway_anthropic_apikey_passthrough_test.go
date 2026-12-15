@@ -124,6 +124,7 @@ func TestGatewayService_AnthropicAPIKeyPassthrough_ForwardStreamPreservesBodyAnd
 		"",
 		"data: [DONE]",
 		"",
+		"",
 	}, "\n")
 	upstream := &anthropicHTTPUpstreamRecorder{
 		resp: &http.Response{
@@ -1112,6 +1113,7 @@ func TestGatewayService_AnthropicAPIKeyPassthrough_StreamingStillCollectsUsageAf
 			"",
 			"data: [DONE]",
 			"",
+			"",
 		}, "\n"))),
 	}
 
@@ -1146,6 +1148,7 @@ func TestGatewayService_AnthropicAPIKeyPassthrough_MissingTerminalEventReturnsEr
 			`data: {"type":"message_start","message":{"usage":{"input_tokens":11}}}`,
 			"",
 			`data: {"type":"message_delta","usage":{"output_tokens":5}}`,
+			"",
 			"",
 		}, "\n"))),
 	}
@@ -1535,6 +1538,7 @@ func TestGatewayService_AnthropicAPIKeyPassthrough_StreamingSendsKeepaliveDuring
 			"",
 			"data: [DONE]",
 			"",
+			"",
 		}, "\n")))
 		_ = pw.Close()
 	}()
@@ -1650,7 +1654,7 @@ func TestGatewayService_AnthropicAPIKeyPassthrough_StreamingTimeoutAfterClientDi
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = pw.Write([]byte(`data: {"type":"message_start","message":{"usage":{"input_tokens":9}}}` + "\n"))
+		_, _ = pw.Write([]byte(`data: {"type":"message_start","message":{"usage":{"input_tokens":9}}}` + "\n\n"))
 		// 保持上游连接静默，触发数据间隔超时分支。
 		time.Sleep(1500 * time.Millisecond)
 		_ = pw.Close()

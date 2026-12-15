@@ -1485,8 +1485,7 @@ func (s *adminServiceImpl) SetAccountError(ctx context.Context, id int64, errorM
 	if err := s.accountRepo.SetError(ctx, id, errorMsg); err != nil {
 		return err
 	}
-	var groupIDs []int64
-	groupIDs = append([]int64(nil), account.GroupIDs...)
+	groupIDs := append([]int64(nil), account.GroupIDs...)
 	AfterAccountCommit(ctx, func(committedCtx context.Context) { s.invalidateAccountModelGroups(committedCtx, groupIDs) })
 	return nil
 }

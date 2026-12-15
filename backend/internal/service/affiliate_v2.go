@@ -603,13 +603,13 @@ func (s *AffiliateService) notifyTrialCircuitBreakerFeishu(todayCount int) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	// webhookURL 只来自运维配置的环境变量（AFFILIATE_FEISHU_WEBHOOK_URL / FEISHU_WEBHOOK_URL），不接受用户输入。
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhookURL, bytes.NewReader(body)) //nolint:gosec // G704: URL 来自运维环境变量，非用户可控
+	// webhookURL 优先使用运维环境变量，回退到 settings 表的 affiliate_feishu_webhook_url 内部配置，该项无 HTTP API 写入入口。
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhookURL, bytes.NewReader(body)) //nolint:gosec // G704: 目标来自运维环境变量或 settings 内部配置，不接受 HTTP 请求输入
 	if err != nil {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req) //nolint:gosec // G704: 同上，目标为运维配置的飞书 webhook
+	resp, err := http.DefaultClient.Do(req) //nolint:gosec // G704: 飞书 webhook 由运维环境变量或 settings 内部配置指定，无 HTTP API 写入入口
 	if err != nil {
 		logger.LegacyPrintf("service.affiliate", "[AffiliateV2] Failed to send Feishu circuit breaker alert: %v", err)
 		return

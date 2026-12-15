@@ -103,9 +103,9 @@ func TestOpenAICompactStageBuffer_MemoryBudgetAndSingleEventProtection(t *testin
 			buf.markEventComplete()
 		}
 		require.Greater(t, buf.len(), 7*1024*1024)
-		require.LessOrEqual(t, buf.cap(), openAIFirstOutputStageMaxBytes)
+		require.LessOrEqual(t, cap(buf.data), openAIFirstOutputStageMaxBytes)
 		buf.release()
-		require.Equal(t, 0, buf.cap())
+		require.Equal(t, 0, cap(buf.data))
 		require.Equal(t, 0, buf.len())
 	})
 
@@ -245,7 +245,7 @@ func TestOpenAINonStreamingFailedSanitization(t *testing.T) {
 				require.Equal(t, tc.wantCode, gjson.Get(out, "error.code").String())
 				require.False(t, gjson.Get(out, "error.headers").Exists())
 				require.False(t, gjson.Get(out, "error.misalignment").Exists())
-				require.NotContains(t, out, "357")
+				require.NotRegexp(t, upstreamRetryAfterPattern, out)
 				require.Equal(t, int64(15), gjson.Get(out, "usage.input_tokens").Int())
 				require.Equal(t, int64(2), gjson.Get(out, "usage.output_tokens").Int())
 			})
@@ -298,7 +298,7 @@ func TestOpenAINonStreamingFailedSanitization(t *testing.T) {
 				require.Equal(t, 15, res.Usage.InputTokens)
 
 				out := rec.Body.String()
-				require.NotContains(t, out, "357")
+				require.NotRegexp(t, upstreamRetryAfterPattern, out)
 				require.NotContains(t, out, "headers")
 				require.NotContains(t, out, "misalignment")
 				if tc.compactBridge {
@@ -457,7 +457,7 @@ func TestOpenAINonStreamingFailedSanitization(t *testing.T) {
 				require.Equal(t, tc.wantCode, gjson.Get(out, "error.code").String())
 				require.False(t, gjson.Get(out, "error.headers").Exists())
 				require.False(t, gjson.Get(out, "error.misalignment").Exists())
-				require.NotContains(t, out, "357")
+				require.NotRegexp(t, upstreamRetryAfterPattern, out)
 				require.Equal(t, int64(15), gjson.Get(out, "usage.input_tokens").Int())
 			})
 		}
@@ -505,7 +505,7 @@ func TestOpenAITopLevelErrorSlowDownNormalization(t *testing.T) {
 		data := strings.TrimSpace(strings.TrimPrefix(strings.TrimSuffix(sse, "\n\n"), "event: response.failed\ndata: "))
 		require.Equal(t, "server_error", gjson.Get(data, "response.error.code").String())
 		require.Equal(t, "Please retry", gjson.Get(data, "response.error.message").String())
-		require.NotContains(t, sse, "357")
+		require.NotRegexp(t, upstreamRetryAfterPattern, sse)
 		require.NotContains(t, sse, `"headers"`)
 
 		rlSSE := buildOpenAIResponseFailedSSE("resp_rl", "gpt-5.1", 1700000001, topLevelRateLimit, "")
@@ -548,7 +548,7 @@ func TestOpenAITopLevelErrorSlowDownNormalization(t *testing.T) {
 		out := rec.Body.String()
 		require.Contains(t, out, `"code":"server_error"`)
 		require.NotContains(t, out, "slow_down")
-		require.NotContains(t, out, "357")
+		require.NotRegexp(t, upstreamRetryAfterPattern, out)
 		require.Equal(t, 1, strings.Count(out, "data: [DONE]"))
 	})
 
@@ -586,7 +586,7 @@ func TestOpenAITopLevelErrorSlowDownNormalization(t *testing.T) {
 				out := rec.Body.String()
 				require.Contains(t, out, "event: response.failed\ndata: ")
 				require.NotContains(t, out, "slow_down")
-				require.NotContains(t, out, "357")
+				require.NotRegexp(t, upstreamRetryAfterPattern, out)
 				require.NotContains(t, out, `"headers"`)
 				// Extract JSON from SSE data: line to ensure valid single response.failed JSON.
 				lines := strings.Split(strings.TrimSpace(out), "\n")
@@ -635,7 +635,7 @@ func TestOpenAIEventErrorOmittedTypeClassificationAndSanitization(t *testing.T) 
 		sseSlow := buildOpenAIResponseFailedSSEWithType("resp_slow", "gpt-5.1", 1700000001, slowDownOmittedType, "error", "")
 		slowData := strings.TrimSpace(strings.TrimPrefix(strings.TrimSuffix(sseSlow, "\n\n"), "event: response.failed\ndata: "))
 		require.Equal(t, "server_error", gjson.Get(slowData, "response.error.code").String())
-		require.NotContains(t, sseSlow, "357")
+		require.NotRegexp(t, upstreamRetryAfterPattern, sseSlow)
 
 		sseRL := buildOpenAIResponseFailedSSEWithType("resp_rl", "gpt-5.1", 1700000001, rateLimitOmittedType, "error", "")
 		rlData := strings.TrimSpace(strings.TrimPrefix(strings.TrimSuffix(sseRL, "\n\n"), "event: response.failed\ndata: "))
@@ -720,7 +720,7 @@ func TestOpenAIEventErrorOmittedTypeClassificationAndSanitization(t *testing.T) 
 					wire := rec2.Body.String()
 					require.Contains(t, wire, "event: response.failed\ndata: ")
 					require.NotContains(t, wire, "slow_down")
-					require.NotContains(t, wire, "357")
+					require.NotRegexp(t, upstreamRetryAfterPattern, wire)
 					require.NotContains(t, wire, "misalignment")
 					var failedData string
 					for _, ln := range strings.Split(strings.TrimSpace(wire), "\n") {
@@ -848,12 +848,12 @@ func TestOpenAIPreOutputPriorFramesPlusOversizedAndCumulativeOverflow(t *testing
 		buf.markEventComplete()
 		buf.appendLine("event: response.metadata")
 		buf.appendLine(`data: {"type":"response.metadata","tag":"tail"}`)
-		capBefore := buf.cap()
+		capBefore := cap(buf.data)
 		wantTail := string(buf.currentEventBytes())
 		buf.shiftCurrentEventToFront()
 		require.Equal(t, wantTail, string(buf.currentEventBytes()))
 		require.Empty(t, buf.completedBytes())
-		require.Equal(t, capBefore, buf.cap())
+		require.Equal(t, capBefore, cap(buf.data))
 		buf.release()
 	})
 }

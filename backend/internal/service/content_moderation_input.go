@@ -570,9 +570,9 @@ func stripSystemReminderTags(text string) string {
 			i += len(systemReminderCloseTag)
 			if depth == 0 {
 				if out.Len() > 0 && start > last {
-					out.WriteByte(' ')
+					_ = out.WriteByte(' ')
 				}
-				out.WriteString(text[last:start])
+				_, _ = out.WriteString(text[last:start])
 				last = i
 			}
 			continue
@@ -583,9 +583,9 @@ func stripSystemReminderTags(text string) string {
 		return text
 	}
 	if out.Len() > 0 && last < len(text) && !strings.HasSuffix(out.String(), " ") && text[last] != ' ' {
-		out.WriteByte(' ')
+		_ = out.WriteByte(' ')
 	}
-	out.WriteString(text[last:])
+	_, _ = out.WriteString(text[last:])
 	return strings.TrimSpace(out.String())
 }
 
@@ -790,7 +790,7 @@ func assembleBoundedKeywordText(systemParts []string, userTurns []string, totalB
 			if len(sysJoined) > systemBudgetBytes {
 				sysJoined = truncateUTF8ByBytes(sysJoined, systemBudgetBytes)
 			}
-			b.WriteString(sysJoined)
+			_, _ = b.WriteString(sysJoined)
 			remaining -= len(sysJoined)
 		}
 	}
@@ -813,16 +813,16 @@ func assembleBoundedKeywordText(systemParts []string, userTurns []string, totalB
 	if totalUserBytes <= remaining {
 		for _, turn := range userTurns {
 			if b.Len() > 0 {
-				b.WriteByte('\n')
+				_ = b.WriteByte('\n')
 			}
-			b.WriteString(turn)
+			_, _ = b.WriteString(turn)
 		}
 		return b.String()
 	}
 
 	// Oversized request: split remaining budget 50/50 between head user turns and tail user turns.
 	if b.Len() > 0 {
-		b.WriteByte('\n')
+		_ = b.WriteByte('\n')
 		remaining--
 	}
 	headBudget := remaining / 2
@@ -838,9 +838,9 @@ func assembleBoundedKeywordText(systemParts []string, userTurns []string, totalB
 		}
 		if headBuilder.Len()+need <= headBudget {
 			if headBuilder.Len() > 0 {
-				headBuilder.WriteByte('\n')
+				_ = headBuilder.WriteByte('\n')
 			}
-			headBuilder.WriteString(turn)
+			_, _ = headBuilder.WriteString(turn)
 			headIdx++
 		} else {
 			avail := headBudget - headBuilder.Len()
@@ -849,9 +849,9 @@ func assembleBoundedKeywordText(systemParts []string, userTurns []string, totalB
 			}
 			if avail > 0 {
 				if headBuilder.Len() > 0 {
-					headBuilder.WriteByte('\n')
+					_ = headBuilder.WriteByte('\n')
 				}
-				headBuilder.WriteString(truncateUTF8ByBytes(turn, avail))
+				_, _ = headBuilder.WriteString(truncateUTF8ByBytes(turn, avail))
 			}
 			break
 		}
@@ -884,12 +884,12 @@ func assembleBoundedKeywordText(systemParts []string, userTurns []string, totalB
 		tailParts[i], tailParts[j] = tailParts[j], tailParts[i]
 	}
 
-	b.WriteString(headBuilder.String())
+	_, _ = b.WriteString(headBuilder.String())
 	if len(tailParts) > 0 {
 		if headBuilder.Len() > 0 {
-			b.WriteByte('\n')
+			_ = b.WriteByte('\n')
 		}
-		b.WriteString(strings.Join(tailParts, "\n"))
+		_, _ = b.WriteString(strings.Join(tailParts, "\n"))
 	}
 	return b.String()
 }

@@ -72,7 +72,7 @@ func TestStripOpenAISafetyReviewDetailsForClient(t *testing.T) {
 
 func TestStripOpenAISafetyReviewDetailsFromFailedResponseForClient(t *testing.T) {
 	failed := `{"id":"resp_1","status":"failed","error":{"code":"c","message":"m","misalignment":{"x":1}}}`
-	out := stripOpenAISafetyReviewDetailsFromFailedResponseForClient([]byte(failed))
+	out := sanitizeOpenAIFailedResponseForClient([]byte(failed))
 	require.False(t, gjson.GetBytes(out, "error.misalignment").Exists())
 	require.Equal(t, "c", gjson.GetBytes(out, "error.code").String())
 	require.Equal(t, "m", gjson.GetBytes(out, "error.message").String())
@@ -81,7 +81,7 @@ func TestStripOpenAISafetyReviewDetailsFromFailedResponseForClient(t *testing.T)
 		`{"id":"resp_1","status":"failed","error":{"code":"c","message":"m"}}`,
 		`{"id":"resp_1","status":"completed","output":[{"text":"misalignment"}],"error":{"misalignment":1}}`,
 	} {
-		require.Equal(t, in, string(stripOpenAISafetyReviewDetailsFromFailedResponseForClient([]byte(in))))
+		require.Equal(t, in, string(sanitizeOpenAIFailedResponseForClient([]byte(in))))
 	}
 }
 

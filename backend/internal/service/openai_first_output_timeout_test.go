@@ -569,13 +569,13 @@ func TestOpenAINativeFirstOutputStageOverflowFlushesAtBoundaryAndLocksOutput(t *
 		prefix := fmt.Sprintf(`data: {"type":"response.in_progress","seq":%d,"response":{"id":"resp_staged","padding":"`, i)
 		suffix := `"}}`
 		padLen := lineSize - len(prefix) - len(suffix)
-		sb.WriteString(prefix)
-		sb.WriteString(strings.Repeat("x", padLen))
-		sb.WriteString(suffix)
-		sb.WriteString("\n\n")
+		_, _ = sb.WriteString(prefix)
+		_, _ = sb.WriteString(strings.Repeat("x", padLen))
+		_, _ = sb.WriteString(suffix)
+		_, _ = sb.WriteString("\n\n")
 	}
-	sb.WriteString("data: {\"type\":\"response.output_text.delta\",\"delta\":\"after_boundary_flush\"}\n\n")
-	sb.WriteString("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_staged\",\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":4}}}\n\n")
+	_, _ = sb.WriteString("data: {\"type\":\"response.output_text.delta\",\"delta\":\"after_boundary_flush\"}\n\n")
+	_, _ = sb.WriteString("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_staged\",\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":4}}}\n\n")
 
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)

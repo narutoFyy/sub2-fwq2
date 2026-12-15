@@ -204,14 +204,6 @@ func TestListGroupModelCapabilitiesConcurrentCallsUseIndependentSnapshots(t *tes
 	require.Len(t, seen, callers, "each call must retain its own prepared account model snapshot")
 }
 
-func capabilityGroup(id int64, platform, name string, models ...string) *Group {
-	return &Group{
-		ID: id, Name: name, Platform: platform, Status: StatusActive,
-		RoutableModels: models,
-		ModelFamilies:  ModelFamiliesForModels(models, platform),
-	}
-}
-
 func TestModelFamiliesForModels(t *testing.T) {
 	tests := []struct {
 		model  string
