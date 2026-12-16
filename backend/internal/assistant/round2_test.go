@@ -12,70 +12,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func planQuestion(t *testing.T, question, locale string, history ...Intent) Turn {
+func planQuestion(t *testing.T, question, locale string, call ToolCall) Turn {
 	t.Helper()
-	turn := Turn{ID: uuid.NewString(), Timezone: "Asia/Shanghai", Locale: locale, Text: question, Context: history}
+	turn := Turn{ID: uuid.NewString(), Timezone: "Asia/Shanghai", Locale: locale, Text: question}
 	require.NoError(t, turn.Normalize())
-	turn.Plan()
-	return turn
+	return turn.WithCall(call)
 }
 
-func TestAssistantBalanceScope(t *testing.T) {
-	for _, q := range []string{"现在余额还有多少钱？", "查一下冻结余额", "我被冻结的金额", "我的试用额还有多少钱", "How much is my frozen balance?", "Show frozen funds"} {
-		turn := planQuestion(t, q, "zh")
-		require.Equal(t, BalanceTool, turn.Intent.Topic, q)
-		require.False(t, turn.Intent.Explain(), q)
-	}
-	for _, q := range []string{"为什么冻结", "冻结规则", "Why are my credits frozen?"} {
-		turn := planQuestion(t, q, "zh")
-		require.Equal(t, BalanceTool, turn.Intent.Topic)
-		require.True(t, turn.Intent.Explain(), q)
-	}
-	for _, q := range []string{"余额分组的单价多少钱？", "o3-mini 这个模型多少钱？", "gpt-6.2 哪个分组便宜？"} {
-		require.Equal(t, Quote, planQuestion(t, q, "zh").Intent.Topic, q)
-	}
-}
-func TestAssistantTrendAndTopicSwitch(t *testing.T) {
-	prior := Intent{Client: "codex", Topic: UsageTool, Purpose: "trend", Direction: "up", Window: "7d"}
-	for _, tc := range []struct{ q, d, word string }{
-		{"我最近用量怎么下降了？", "down", "decreased"}, {"为什么我最近用量变少了？", "down", "decreased"},
-		{"Why did my usage drop?", "down", "decreased"}, {"最近消费怎么涨了？", "up", "increased"},
-		{"最近账单怎么变化了？", "change", "changed"}, {"那过去24小时呢？", "change", "changed"},
-	} {
-		turn := planQuestion(t, tc.q, "zh", prior)
-		require.Equal(t, UsageTool, turn.Intent.Topic)
-		require.Equal(t, tc.d, turn.Intent.Direction)
-		if strings.Contains(tc.q, "24") {
-			require.Equal(t, "24h", turn.Window)
-		}
-		b := BoundedRequest{Topic: UsageTool, Locale: turn.Locale, Intent: turn.Intent, Context: turn.Context}
-		prompt, question, err := b.instructions()
-		require.NoError(t, err)
-		require.Contains(t, question, tc.word)
-		require.Contains(t, prompt, "measured spend")
-		if tc.d != "up" {
-			require.NotContains(t, question, "increased")
-		}
-	}
-	for _, tc := range []struct{ q, client string }{{"那 Claude Code 怎么接入？", "claude-code"}, {"那 Codex 怎么配置？", "codex"}, {"Then how do I set up Codex?", "codex"}} {
-		turn := planQuestion(t, tc.q, "zh", prior)
-		require.Equal(t, Guide, turn.Intent.Topic)
-		require.Equal(t, tc.client, turn.Client)
-		require.Empty(t, turn.Window)
-	}
-	prior = Intent{Client: "codex", Topic: Failures, Purpose: "diagnose", Code: "401"}
-	follow := planQuestion(t, "那怎么处理？", "zh", prior)
-	require.Equal(t, Failures, follow.Intent.Topic)
-	require.Equal(t, "401", follow.Intent.Code)
-}
 func TestAssistantCalendarWindow(t *testing.T) {
 	for _, q := range []string{"昨天的消费", "昨天为什么消费变高了？", "昨日消费", "昨天为什么请求失败", "yesterday's spending", "last week usage", "上周用量"} {
-		turn := planQuestion(t, q, "zh")
+		turn := planQuestion(t, q, "zh", ToolCall{Name: UsageTool, Window: "7d"})
 		require.NotEmpty(t, turn.Window, q)
-		_, _, err := turn.Period(turn.Intent.Topic, time.Now())
+		_, _, err := turn.Period(UsageTool, time.Now())
 		require.ErrorIs(t, err, ErrInvalid, q)
 	}
-	plain := planQuestion(t, "查一下消费", "zh")
+	plain := planQuestion(t, "查一下消费", "zh", ToolCall{Name: UsageTool})
 	require.Empty(t, plain.Window)
 	now := time.Now()
 	from, _, err := plain.Period(UsageTool, now)
@@ -84,8 +35,7 @@ func TestAssistantCalendarWindow(t *testing.T) {
 }
 func TestAssistantGuideResponseObject(t *testing.T) {
 	for _, tc := range []struct{ locale, q, step string }{{"zh", "怎么接入 Codex？", ""}, {"en", "How do I connect Claude Code?", ""}, {"zh", "怎么导入 Codex？", "import"}, {"en", "How do I import Codex?", "import"}} {
-		turn := planQuestion(t, tc.q, tc.locale)
-		require.Equal(t, Guide, turn.Intent.Topic)
+		turn := planQuestion(t, tc.q, tc.locale, ToolCall{Name: Guide, Step: tc.step})
 		require.Equal(t, tc.step, turn.Step)
 		summary, err := turn.GuideSummary()
 		require.NoError(t, err)
@@ -105,18 +55,17 @@ func TestAssistantGuideResponseObject(t *testing.T) {
 		}
 		for _, two := range []bool{true, false} {
 			calls := 0
-			b := BoundedRequest{Config: Defaults(), Tier: Limits(false), Topic: Guide, Intent: turn.Intent, Locale: turn.Locale, Explain: two, Lookup: turn.GuideSummary}
+			b := BoundedRequest{Config: Defaults(), Tier: Limits(false), Text: tc.q, Locale: turn.Locale, Explain: two, Lookup: func(call ToolCall) (any, error) { require.Equal(t, Guide, call.Name); return turn.GuideSummary() }}
 			_, err = RunGemini(t.Context(), b, func(_ context.Context, body []byte) (*http.Response, error) {
 				calls++
-				if two && calls == 1 {
+				if calls == 1 {
+					require.Contains(t, string(body), tc.q)
 					return modelResponse(functionFrame), nil
 				}
 				require.NotContains(t, string(body), `"response":null`)
 				if two {
 					require.Contains(t, string(body), `"functionResponse"`)
 					require.Contains(t, string(body), `"response":`+string(encoded))
-				} else {
-					require.Contains(t, string(body), "Reviewed lookup:")
 				}
 				return modelResponse(`data: {"candidates":[{"content":{"parts":[{"text":"OK."}]},"finishReason":"STOP"}]}` + "\n\n"), nil
 			}, func(string) error { return nil })

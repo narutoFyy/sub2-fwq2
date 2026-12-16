@@ -44,7 +44,11 @@ func TestAssistantModelPinnedAccount(t *testing.T) {
 	transport := &geminiCompatHTTPUpstreamStub{response: &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(stream))}}
 	model := NewAssistantModel(gateway, &GeminiMessagesCompatService{cfg: cfg, httpUpstream: transport}, nil, settings)
 	calls := 0
-	request := assistant.BoundedRequest{Config: c, Tier: assistant.Limits(false), Topic: assistant.BalanceTool, Client: "codex", Locale: "zh", Lookup: func() (any, error) { calls++; return map[string]string{"balance_state": "nonpositive"}, nil }}
+	request := assistant.BoundedRequest{Config: c, Tier: assistant.Limits(false), Text: "查余额", Locale: "zh", Lookup: func(call assistant.ToolCall) (any, error) {
+		require.Equal(t, assistant.BalanceTool, call.Name)
+		calls++
+		return map[string]string{"balance_state": "nonpositive"}, nil
+	}}
 	cost, e := model.Run(t.Context(), request, func(string) error { t.Fatal("no model text expected"); return nil })
 	require.NoError(t, e)
 	require.Equal(t, 1, calls)

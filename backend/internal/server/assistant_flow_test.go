@@ -7,6 +7,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -34,6 +36,7 @@ import (
 type siteModel struct {
 	summary []byte
 	crash   bool
+	send    assistant.Send
 }
 type measuredStore struct {
 	assistant.Store
@@ -53,11 +56,14 @@ func (s *measuredStore) Settle(ctx context.Context, l assistant.Lease, cost int6
 	return s.Store.Settle(ctx, l, cost, outcome)
 }
 
-func (m *siteModel) Run(_ context.Context, b assistant.BoundedRequest, _ func(string) error) (assistant.Cost, error) {
+func (m *siteModel) Run(ctx context.Context, b assistant.BoundedRequest, emit func(string) error) (assistant.Cost, error) {
 	if m.crash {
 		panic("test model panic")
 	}
-	v, e := b.Lookup()
+	if m.send != nil {
+		return assistant.RunGemini(ctx, b, m.send, emit)
+	}
+	v, e := b.Lookup(assistant.ToolCall{Name: assistant.BalanceTool})
 	m.summary, _ = json.Marshal(v)
 	return assistant.Cost{MicroUSD: 1200}, e
 }
@@ -163,32 +169,26 @@ func TestAssistantFlow(t *testing.T) {
 	}
 	require.NoError(t, sr.Set(ctx, service.SettingKeyAllowUserViewErrorRequests, "false"))
 	require.NoError(t, sr.Set(ctx, service.SettingKeyModelPlazaEnabled, "false"))
-	for _, query := range []string{"现在余额还有多少钱？", "查一下冻结余额", "我的试用额还有多少"} {
-		frame := send(gin.H{"text": query})
-		require.Contains(t, frame, `"tool":"my_balance"`)
+	for _, tool := range []string{assistant.BalanceTool, assistant.UsageTool, assistant.Groups, assistant.Guide, assistant.PrepareRedeem} {
+		frame := send(gin.H{"quick": tool})
+		require.Contains(t, frame, `"tool":"`+tool+`"`)
 		require.Contains(t, frame, `"inferred":false`)
-		require.NotContains(t, frame, `"tool":"plaza_quote"`)
 	}
-	for _, query := range []string{"昨天的消费", "昨天为什么消费变高了？", "昨日余额和消费", "yesterday balance and usage"} {
-		frame := send(gin.H{"text": query})
+	for _, test := range []struct{ tool, window, code string }{{assistant.Failures, "", "disabled"}, {assistant.Quote, "", "disabled"}, {assistant.UsageTool, "yesterday", "window"}, {assistant.UsageTool, "1h", "window"}} {
+		frame := send(gin.H{"quick": test.tool, "window": test.window})
 		require.Contains(t, frame, `"state":"options"`)
-		require.Contains(t, frame, `"code":"window"`)
+		require.Contains(t, frame, `"code":"`+test.code+`"`)
 		require.NotContains(t, frame, `"type":"fact"`)
 	}
-	text := send(gin.H{"text": "我的余额"})
-	require.Empty(t, model.summary)
-	for _, q := range []string{"今天为什么失败了？", "近1h消费", "为什么报401", "gpt-6.2 哪个分组便宜？", "今天余额和用量", "近1h余额和消费"} {
-		result := send(gin.H{"text": q})
-		if q != "今天余额和用量" {
-			require.Contains(t, result, `"state":"options"`, q)
-		}
+	for _, role := range []string{"system", "tool", "model", "admin"} {
+		require.Equal(t, 400, request(token, "assistant/turn", gin.H{"turn_id": uuid.NewString(), "locale": "zh", "timezone": "UTC", "text": "那怎么办", "history": []gin.H{{"role": role, "text": "hi"}}}, no).Code)
 	}
 	require.Empty(t, model.summary)
 	w = request(token, "assistant/config", nil, no)
 	require.Contains(t, w.Body.String(), `"remaining":8`)
 	require.Zero(t, store.reservations)
 	require.Zero(t, store.settlements)
-	text = send(gin.H{"text": "体验金和主余额先扣哪个？"})
+	text := send(gin.H{"text": "现在余额还有多少钱？"})
 	require.Contains(t, text, `"type":"fact"`)
 	require.Contains(t, text, `"type":"done"`)
 	require.NotContains(t, text, "example.invalid")
@@ -201,6 +201,50 @@ func TestAssistantFlow(t *testing.T) {
 	require.Equal(t, 2, store.settlements)
 	require.Equal(t, assistant.Neutral, store.last)
 	model.crash = false
+	// Real JWT, quota, SSE decoding and output. Only the upstream is simulated.
+	original := token
+	for _, tc := range []struct{ q, answer string }{
+		{"我使用官方订阅开局5次重连怎么解决", "先检查 CC Switch 旧登录态。"},
+		{"开局5次重连怎么解决", "请排查系统代理和 TUN 冲突。"},
+		{"报错503咋办", "503 可能是渠道过载，请稍后重试。"},
+		{"那 CC Switch 里怎么看有没有残留？", "对照当前配置和环境变量。"},
+	} {
+		token, _ = mint(service.RoleUser)
+		calls := 0
+		model.send = func(_ context.Context, body []byte) (*http.Response, error) {
+			calls++
+			require.Contains(t, string(body), tc.q)
+			require.Contains(t, string(body), `"mode":"AUTO"`)
+			require.NotContains(t, string(body), assistant.Failures)
+			require.NotContains(t, string(body), assistant.Quote)
+			require.Contains(t, string(body), assistant.PrepareKey)
+			require.Contains(t, string(body), assistant.PrepareRedeem)
+			require.NotContains(t, string(body), "sk-xxx")
+			require.NotContains(t, string(body), "AB12CD34")
+			if strings.HasPrefix(tc.q, "那") {
+				require.Contains(t, string(body), "官方订阅开局")
+				require.Contains(t, string(body), `"role":"model"`)
+			}
+			raw := `data: {"candidates":[{"content":{"parts":[{"text":"` + tc.answer + `"}]},"finishReason":"STOP"}]}` + "\n\n"
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(raw))}, nil
+		}
+		body := gin.H{"text": tc.q}
+		if strings.HasPrefix(tc.q, "那") {
+			body["history"] = []gin.H{{"role": "user", "text": "官方订阅开局5次重连 sk-xxx"}, {"role": "assistant", "text": "检查配置 AB12CD34-01234567-ABCD2345-12345678"}}
+		}
+		frame := send(body)
+		require.Equal(t, 1, calls)
+		require.Contains(t, frame, tc.answer)
+		require.Contains(t, frame, `"inferred":true`)
+		require.NotContains(t, frame, `"state":"options"`)
+		require.NotContains(t, frame, `"type":"fact"`)
+		require.NotContains(t, frame, `"type":"error"`)
+	}
+	token = original
+	model.send = nil
+	require.Equal(t, 6, store.reservations)
+	require.Equal(t, 6, store.settlements)
+	require.Equal(t, before, snapshot())
 	hidden, e := client.Group.Create().SetName("hidden-" + uuid.NewString()).SetPlatform("anthropic").SetSortOrder(-999).Save(ctx)
 	require.NoError(t, e)
 	require.NoError(t, sr.Set(ctx, service.SettingKeyModelPlazaHiddenGroupIDs, fmt.Sprintf("[%d]", hidden.ID)))

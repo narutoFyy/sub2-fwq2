@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type Send func(context.Context, []byte) (*http.Response, error)
@@ -34,15 +35,16 @@ type modelPart struct {
 	FunctionCall json.RawMessage
 }
 type result struct {
-	parts        []json.RawMessage
-	text         strings.Builder
-	called, stop bool
-	id           string
-	cost         int64
-	backoff      time.Duration
+	parts   []json.RawMessage
+	text    strings.Builder
+	stop    bool
+	calls   []ToolCall
+	ids     []string
+	cost    int64
+	backoff time.Duration
 }
 
-func (r *result) frame(data []byte, topic, model string, limit int) (bool, error) {
+func (r *result) frame(data []byte, allowed []string, model string, limit int) (bool, error) {
 	var f modelFrame
 	if json.Unmarshal(data, &f) != nil || f.Error != nil {
 		return false, ErrUnavailable
@@ -60,7 +62,7 @@ func (r *result) frame(data []byte, topic, model string, limit int) (bool, error
 	if u := f.UsageMetadata; u != nil {
 		r.cost = 0
 		out := max(u.CandidatesTokenCount+u.ThoughtsTokenCount, u.TotalTokenCount-u.PromptTokenCount)
-		if u.PromptTokenCount > 0 && out > 0 && out <= limit && u.PromptTokenCount <= 5000 {
+		if u.PromptTokenCount > 0 && out > 0 && out <= limit && u.PromptTokenCount <= Limits(true).Input {
 			r.cost = int64(3*u.PromptTokenCount+15*out+1) / 2
 		}
 	}
@@ -84,11 +86,23 @@ func (r *result) frame(data []byte, topic, model string, limit int) (bool, error
 				if Strict(p.FunctionCall, &call) != nil || p.Text != "" {
 					return false, ErrInvalid
 				}
-				if p.Thought || r.called || topic == "" || call.Name != topic || Strict(call.Args, &struct{}{}) != nil || len(call.ID) > 128 {
+				if len(call.Args) == 0 {
+					call.Args = json.RawMessage("{}")
+				}
+				if p.Thought || !slices.Contains(allowed, call.Name) || len(call.ID) > 128 || len(r.calls) >= 2 {
 					return false, ErrInvalid
 				}
-				r.id = call.ID
-				r.called = true
+				for _, prior := range r.calls {
+					if prior.Name == call.Name || prior.Name == PrepareKey || prior.Name == PrepareRedeem || call.Name == PrepareKey || call.Name == PrepareRedeem {
+						return false, ErrInvalid
+					}
+				}
+				parsed, err := parseCall(call.Name, call.Args)
+				if err != nil {
+					return false, err
+				}
+				r.calls = append(r.calls, parsed)
+				r.ids = append(r.ids, call.ID)
 				meaningful = true
 			} else if !p.Thought && p.Text != "" {
 				_, _ = r.text.WriteString(p.Text)
@@ -112,7 +126,7 @@ const (
 
 var errProviderTimeout = errors.New("upstream timeout")
 
-func readModel(ctx context.Context, send Send, body []byte, topic, model string, limit int, emit func(string) error) (*result, error) {
+func readModel(ctx context.Context, send Send, body []byte, allowed []string, model string, limit int, emit func(string) error) (*result, error) {
 	r := &result{backoff: Neutral}
 	parent := ctx
 	ctx, stop := context.WithCancelCause(ctx)
@@ -164,28 +178,38 @@ func readModel(ctx context.Context, send Send, body []byte, topic, model string,
 	scan := bufio.NewScanner(reader)
 	var data bytes.Buffer
 	finished := false
-	emitted := 0
+	emitted := ""
 	// Only the public explanation streams. A complete sentence is the minimum
 	// release unit, so sensitive strings split across frames are checked together.
 	flushText := func(final bool) error {
-		if topic != "" {
+		if len(r.calls) != 0 {
 			return nil
 		}
-		answer := r.text.String()
-		if Sensitive(answer) || forbidden.MatchString(answer) {
+		// Redact strips invisible characters, so check the original output
+		// for protocol controls before sanitizing user-visible content.
+		if invalidControl.MatchString(r.text.String()) {
 			return ErrUnavailable
 		}
-		for emitted < len(answer) {
-			tail := answer[emitted:]
+		answer := Redact(r.text.String())
+		// A redaction expanding across frame boundaries may change the pending
+		// suffix, never anything released to the browser.
+		if !strings.HasPrefix(answer, emitted) {
+			return ErrUnavailable
+		}
+		for len(emitted) < len(answer) {
+			tail := answer[len(emitted):]
 			end := sentenceEnd(tail, final)
 			if end == 0 {
 				return nil
+			}
+			if forbidden.MatchString(answer[:len(emitted)+end]) {
+				return ErrUnavailable
 			}
 			chunk := tail[:end]
 			if e := emit(chunk); e != nil {
 				return e
 			}
-			emitted += len(chunk)
+			emitted = answer[:len(emitted)+len(chunk)]
 		}
 		return nil
 	}
@@ -210,7 +234,7 @@ func readModel(ctx context.Context, send Send, body []byte, topic, model string,
 			data.Reset()
 			continue
 		}
-		ok, e := r.frame(data.Bytes(), topic, model, limit)
+		ok, e := r.frame(data.Bytes(), allowed, model, limit)
 		data.Reset()
 		if e != nil {
 			return r, e
@@ -226,7 +250,7 @@ func readModel(ctx context.Context, send Send, body []byte, topic, model string,
 		classify(errors.Join(scan.Err(), ctx.Err()))
 		return r, ErrUnavailable
 	}
-	if reader.N == 0 || data.Len() > 0 || !r.stop || r.called != (topic != "") || !r.called && strings.TrimSpace(r.text.String()) == "" {
+	if reader.N == 0 || data.Len() > 0 || !r.stop || len(r.calls) == 0 && strings.TrimSpace(r.text.String()) == "" {
 		return r, ErrUnavailable
 	}
 	if e := flushText(true); e != nil {
@@ -236,91 +260,86 @@ func readModel(ctx context.Context, send Send, body []byte, topic, model string,
 	return r, nil
 }
 
-var forbidden = regexp.MustCompile(`(?i)(?:thoughtsignature|tool.calls?|functioncall|reasoning|stack trace|upstream|authorization|api[_ -]?key\s*[:=]|(?:\w+\.)+[a-z]{2,}\b|[\x00-\x08\x0b-\x1f]|[$¥]|已创建|已兑换|\x60)`)
+var invalidControl = regexp.MustCompile(`[\x00-\x08\x0b-\x1f]`)
+var forbidden = regexp.MustCompile(`(?i)(?:thoughtsignature|tool[_. ]?calls?|functioncall|stack trace|sk-|private key|[\x00-\x08\x0b-\x1f]|已(?:为[你您]|帮[你您]|成功|自动)(?:创建|兑换))`)
 
-// RunGemini keeps the entire signed function turn in memory on a single
-// account. Do not execute partial calls, and never forward raw upstream frames.
+// RunGemini keeps signed function turns on one account. Never execute a
+// partial call. The second request contains no callable tools.
 func RunGemini(ctx context.Context, b BoundedRequest, send Send, emit func(string) error) (Cost, error) {
 	cost := Cost{Backoff: Neutral}
-	if !slices.Contains(tools, b.Topic) || b.Topic == PrepareKey || b.Topic == PrepareRedeem || b.Lookup == nil {
+	if b.Lookup == nil || !slices.Contains([]string{"zh", "en"}, b.Locale) || utf8.RuneCountInString(b.Text) > b.Tier.Chars {
 		return cost, ErrInvalid
 	}
-	type obj = map[string]any
-	prompt, question, e := b.instructions()
-	if e != nil {
-		return cost, e
+	question := Redact(b.Text)
+	history, err := cleanHistory(b.History)
+	if question == "" || err != nil {
+		return cost, ErrInvalid
 	}
-	contents := []obj{{"role": "user", "parts": []obj{{"text": question}}}}
-	maxOutput := b.Tier.Output
-	start := 0
-	// At the high-water mark spend one provider call on the answer. Obtain
-	// the same fixed, redacted lookup locally before dispatching that call.
-	if !b.Explain && b.Intent.Explain() {
-		summary, err := b.Lookup()
-		if err != nil {
-			return cost, err
-		}
-		encoded, err := lookupJSON(summary)
-		if err != nil {
-			return cost, ErrUnavailable
-		}
-		requestText := question + " Reviewed lookup: " + string(encoded)
-		contents[0]["parts"] = []obj{{"text": requestText}}
-		prompt = strings.Replace(prompt, "First use the bound lookup.", "Use the supplied lookup.", 1)
-		start = 1
+	prompt := supportPrompt + b.Locale
+	if !b.FailuresEnabled {
+		prompt += "。当前站点未开放个人错误明细，请根据症状与状态码直接排障，不编造日志，必要时引导查看使用记录。"
 	}
-	for i := start; i < 2; i++ {
-		topic := ""
-		limit := maxOutput
-		request := obj{"systemInstruction": obj{"parts": []obj{{"text": prompt}}}, "contents": contents}
-		if i == 0 {
-			topic = b.Topic
-			limit = 160
-			request["tools"] = []obj{{"functionDeclarations": []obj{{"name": topic, "description": "Read the requested fact for this turn. Inputs are bound by the server.", "parameters": obj{"type": "OBJECT", "properties": obj{}}}}}}
-			request["toolConfig"] = obj{"functionCallingConfig": obj{"mode": "ANY", "allowedFunctionNames": []string{topic}}}
+	contents := []obj{}
+	for _, msg := range history {
+		role := msg.Role
+		if role == "assistant" {
+			role = "model"
 		}
-		request["generationConfig"] = obj{"maxOutputTokens": limit, "temperature": 0.2, "thinkingConfig": obj{"thinkingBudget": 0}}
+		contents = append(contents, obj{"role": role, "parts": []obj{{"text": msg.Text}}})
+	}
+	contents = append(contents, obj{"role": "user", "parts": []obj{{"text": question}}})
+	allowed := b.available()
+	for round := 0; round < 2; round++ {
+		request := obj{"systemInstruction": obj{"parts": []obj{{"text": prompt}}}, "contents": contents,
+			"generationConfig": obj{"maxOutputTokens": b.Tier.Output, "temperature": 0.2, "thinkingConfig": obj{"thinkingBudget": 0}}}
+		if round == 0 {
+			request["tools"] = []obj{{"functionDeclarations": declarations(allowed)}}
+			request["toolConfig"] = obj{"functionCallingConfig": obj{"mode": "AUTO"}}
+		}
 		body, e := json.Marshal(request)
-		// UTF-8 bytes are a conservative bound on text tokens, including schemas.
 		if e != nil || len(body) > b.Tier.Input || ctx.Err() != nil {
 			return Cost{Backoff: Neutral}, ErrUnavailable
 		}
-		r, e := readModel(ctx, send, body, topic, b.Config.Model, limit, emit)
+		r, e := readModel(ctx, send, body, allowed, b.Config.Model, b.Tier.Output, emit)
 		if e != nil {
 			return Cost{Backoff: r.backoff}, e
 		}
 		if r.cost == 0 {
 			cost.MicroUSD = b.Tier.Reserve()
-		} else if cost.MicroUSD != b.Tier.Reserve() {
-			cost.MicroUSD += r.cost
+		} else {
+			cost.MicroUSD = min(cost.MicroUSD+r.cost, b.Tier.Reserve())
 		}
-		if i == 0 {
-			summary, e := b.Lookup()
+		if len(r.calls) == 0 {
+			break
+		}
+		responses := []obj{}
+		for i, call := range r.calls {
+			summary, e := b.Lookup(call)
 			if e != nil {
 				return cost, e
-			}
-			if !b.Explain {
-				cost.Backoff = 0
-				return cost, nil
 			}
 			encoded, e := lookupJSON(summary)
 			if e != nil {
 				return cost, ErrUnavailable
 			}
-			fn := obj{"name": topic, "response": json.RawMessage(encoded)}
-			if r.id != "" {
-				fn["id"] = r.id
+			fn := obj{"name": call.Name, "response": json.RawMessage(encoded)}
+			if id := r.ids[i]; id != "" {
+				fn["id"] = id
 			}
-			contents = append(contents, obj{"role": "model", "parts": r.parts}, obj{"role": "user", "parts": []obj{{"functionResponse": fn}}})
-			maxOutput -= limit
+			responses = append(responses, obj{"functionResponse": fn})
 		}
+		// Above the budget high-water mark, return the verified cards alone.
+		if !b.Explain {
+			break
+		}
+		allowed = nil
+		contents = append(contents, obj{"role": "model", "parts": r.parts}, obj{"role": "user", "parts": responses})
 	}
 	cost.Backoff = 0
 	return cost, nil
 }
 
-// Gemini requires an object for functionResponse.response. Enforce the same
-// bounded non-null contract for the single-call budget fallback.
+// Gemini requires an object for functionResponse.response.
 func lookupJSON(summary any) ([]byte, error) {
 	raw, err := json.Marshal(summary)
 	if err != nil || len(raw) == 0 || len(raw) > 1024 || raw[0] != '{' {

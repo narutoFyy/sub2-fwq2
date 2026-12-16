@@ -132,13 +132,15 @@ export function createChatEngine(deps: ChatEngineDeps, state: ChatEngineState = 
     if (!key?.key) {
       if (requestId === modelsRequest) {
         state.models = []
+        state.selectedModel = ''
+        state.modelsLoading = false
       }
       return
     }
     const keyId = key.id
+    state.models = []
     state.modelsLoading = true
     try {
-      // 只留名单里的最新模型（旧模型、Grok、画图视频等一律不显示），默认第一个
       const models = chatModelsFrom(
         await deps.listModels({
           completionsUrl: deps.completionsUrl(),
@@ -149,9 +151,7 @@ export function createChatEngine(deps: ChatEngineDeps, state: ChatEngineState = 
         return
       }
       state.models = models
-      if (state.selectedModel && !models.includes(state.selectedModel)) {
-        state.selectedModel = models[0] ?? ''
-      } else if (!state.selectedModel) {
+      if (!models.includes(state.selectedModel)) {
         state.selectedModel = models[0] ?? ''
       }
       await persistPrefs()
@@ -160,6 +160,7 @@ export function createChatEngine(deps: ChatEngineDeps, state: ChatEngineState = 
         return
       }
       state.models = []
+      state.selectedModel = ''
       state.sendError = toErrorShape(error)
     } finally {
       if (requestId === modelsRequest) {
@@ -236,8 +237,8 @@ export function createChatEngine(deps: ChatEngineDeps, state: ChatEngineState = 
 
   async function selectKey(keyId: number) {
     state.selectedKeyId = keyId
-    await persistPrefs()
     await refreshModels()
+    if (state.selectedKeyId !== keyId) return
     const conversation = activeConversation()
     if (conversation) {
       conversation.keyId = keyId
@@ -247,6 +248,7 @@ export function createChatEngine(deps: ChatEngineDeps, state: ChatEngineState = 
   }
 
   async function selectModel(model: string) {
+    if (!state.models.includes(model)) return
     state.selectedModel = model
     await persistPrefs()
     const conversation = activeConversation()
@@ -339,7 +341,7 @@ export function createChatEngine(deps: ChatEngineDeps, state: ChatEngineState = 
       state.sendError = { code: 'invalid_key', message: 'No API key selected' }
       return
     }
-    if (!state.selectedModel) {
+    if (!state.models.includes(state.selectedModel)) {
       state.sendError = { code: 'upstream', message: 'No model selected' }
       return
     }
@@ -382,7 +384,7 @@ export function createChatEngine(deps: ChatEngineDeps, state: ChatEngineState = 
   }
 
   async function retry() {
-    if (state.streaming) {
+    if (state.streaming || !state.models.includes(state.selectedModel)) {
       return
     }
     const conversation = activeConversation()

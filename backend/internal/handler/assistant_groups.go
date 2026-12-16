@@ -432,7 +432,6 @@ func (h *AssistantHandler) projectOffers(ctx context.Context, a assistant.AuthSu
 		offers = filtered
 	}
 	offers = offers[:min(len(offers), 5)]
-	refs := []string{}
 	refByID := map[int64]string{}
 	conditional := false
 	for i := range offers {
@@ -446,7 +445,6 @@ func (h *AssistantHandler) projectOffers(ctx context.Context, a assistant.AuthSu
 				return nil, nil, err
 			}
 			refByID[o.groupID] = ref
-			refs = append(refs, ref)
 		}
 		o.Ref = ref
 		conditional = conditional || o.Conditional
@@ -457,5 +455,5 @@ func (h *AssistantHandler) projectOffers(ctx context.Context, a assistant.AuthSu
 			missing = append(missing, id)
 		}
 	}
-	return map[string]any{"offers": offers, "query": map[string]any{"quote_models": ids, "coding": t.Coding}, "missing": missing, "ttl_s": 45, "as_of": asOf}, map[string]any{"found": len(offers) > 0, "conditional": conditional, "group_refs": refs}, nil
+	return map[string]any{"offers": offers, "query": map[string]any{"quote_models": ids, "coding": t.Coding}, "missing": missing, "ttl_s": 45, "as_of": asOf}, map[string]any{"found": len(offers) > 0, "conditional": conditional, "offer_count": len(offers), "missing_count": len(missing)}, nil
 }

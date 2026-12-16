@@ -95,7 +95,6 @@ func TestAssistantPricing(t *testing.T) {
 	m.Pricing.Intervals = []userPricingIntervalDTO{{PerRequestPrice: &single}}
 	require.Equal(t, .24, *quoteOffer(g, m, "image").UnitPrice)
 	require.Equal(t, 45*time.Second, modelPlazaCacheTTL)
-	require.Equal(t, assistant.BalanceTool, assistantCompanion(assistant.Turn{Text: "429 是没钱了？"}, assistant.Failures))
 }
 
 type quoteRefs struct{ assistant.Store }
@@ -129,7 +128,6 @@ func TestAssistantDisplayAndQuoteIdentity(t *testing.T) {
 	catalog := []modelPlazaGroup{{ID: 22, Models: models, Name: b.Label, RateMultiplier: .85}, {ID: 11, Models: models, Name: a.Label, UserRateMultiplier: &custom}, {ID: 33, Models: models, Name: "hidden"}}
 	h := &AssistantHandler{store: quoteRefs{}}
 	turn := assistant.Turn{Text: "o3-mini 价格"}
-	turn.Plan()
 	f, summary, e := h.projectOffers(t.Context(), assistant.AuthSubject{}, turn, catalog, items, time.Now())
 	require.NoError(t, e)
 	raw, _ := json.Marshal(summary)

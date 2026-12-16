@@ -179,25 +179,38 @@
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 14l5-5 5 5" /></svg>
                   </button>
                   <Transition name="chat-pop">
-                    <ul v-if="modelMenuOpen" class="chat-model-menu" role="listbox" :aria-label="t('chat.pickModel')">
-                      <li v-for="option in modelOptions" :key="option.id">
-                        <button
-                          type="button"
-                          role="option"
-                          class="chat-model-option"
-                          :class="{ 'is-selected': option.id === selectedModel }"
-                          :aria-selected="option.id === selectedModel"
-                          @click="pickModel(option.id)"
-                        >
-                          <span class="chat-vendor" :data-vendor="option.vendor" aria-hidden="true" />
-                          <span class="min-w-0 flex-1">
-                            <span class="chat-model-name">{{ option.name }}<em v-if="option.tag">{{ option.tag }}</em></span>
-                            <span v-if="option.pitch" class="chat-model-pitch">{{ option.pitch }}</span>
-                          </span>
-                          <svg v-if="option.id === selectedModel" class="chat-model-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
-                        </button>
-                      </li>
-                    </ul>
+                    <div v-if="modelMenuOpen" class="chat-model-menu">
+                      <input
+                        v-model="modelSearch"
+                        type="search"
+                        class="chat-model-search"
+                        :placeholder="isZh ? '搜索模型名称或 ID' : 'Search by model name or ID'"
+                        :aria-label="isZh ? '搜索模型' : 'Search models'"
+                        @keydown.enter.prevent
+                      />
+                      <p v-if="!filteredModels.length" class="chat-model-pitch px-3 py-2">
+                        {{ isZh ? '没有匹配的模型' : 'No matching models' }}
+                      </p>
+                      <ul role="listbox" :aria-label="t('chat.pickModel')">
+                        <li v-for="option in filteredModels" :key="option.id">
+                          <button
+                            type="button"
+                            role="option"
+                            class="chat-model-option"
+                            :class="{ 'is-selected': option.id === selectedModel }"
+                            :aria-selected="option.id === selectedModel"
+                            @click="pickModel(option.id)"
+                          >
+                            <span class="chat-vendor" :data-vendor="option.vendor" aria-hidden="true" />
+                            <span class="min-w-0 flex-1">
+                              <span class="chat-model-name">{{ option.name }}<em v-if="option.tag">{{ option.tag }}</em></span>
+                              <span v-if="option.pitch" class="chat-model-pitch">{{ option.pitch }}</span>
+                            </span>
+                            <svg v-if="option.id === selectedModel" class="chat-model-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+                          </button>
+                        </li>
+                      </ul>
+                    </div>
                   </Transition>
                 </div>
                 <span class="chat-hint">{{ t('chat.sendHint') }}</span>
@@ -307,13 +320,20 @@ const modelOptions = computed(() =>
     const entry = chatModelEntry(id)
     return {
       id,
-      name: entry?.name ?? id,
+      name: entry?.id === id ? entry.name : id,
       vendor: entry?.vendor ?? 'other',
       tag: entry ? (isZh.value ? entry.tag.zh : entry.tag.en) : '',
       pitch: entry ? (isZh.value ? entry.pitch.zh : entry.pitch.en) : ''
     }
   })
 )
+const modelSearch = ref('')
+const filteredModels = computed(() => {
+  const term = modelSearch.value.trim().toLowerCase()
+  return modelOptions.value.filter(({ id, name, tag }) => [id, name, tag].some((s) => s.toLowerCase().includes(term)))
+})
+watch(modelMenuOpen, () => { modelSearch.value = '' })
+watch(selectedKeyId, () => { modelMenuOpen.value = false })
 const currentModel = computed(() => modelOptions.value.find((option) => option.id === selectedModel.value))
 const modelButtonText = computed(() => {
   if (modelsLoading.value) return t('chat.modelsLoading')
@@ -352,10 +372,10 @@ function titleOf(item: { title: string; mode: ChatMode; messages: unknown[] }) {
   if (item.messages.length || item.title !== 'New chat') return item.title
   return item.mode === 'fortune' ? t('chat.fortuneNew') : t('chat.newChat')
 }
-const canSend = computed(() => Boolean(draft.value.trim() && keys.value.length && selectedModel.value && !streaming.value))
+const canSend = computed(() => Boolean(draft.value.trim() && keys.value.length && currentModel.value && !streaming.value))
 const canRetry = computed(() => {
   const last = active.value?.messages.at(-1)
-  return Boolean(last && last.role === 'assistant' && last.status !== 'streaming' && !streaming.value)
+  return Boolean(currentModel.value && last && last.role === 'assistant' && last.status !== 'streaming' && !streaming.value)
 })
 const errorText = computed(() => {
   if (!sendError.value) return ''

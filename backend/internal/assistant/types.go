@@ -68,11 +68,14 @@ type Tier struct{ Minute, Daily, Chars, Input, Output int }
 
 func Limits(paid bool) Tier {
 	if paid {
-		return Tier{6, 40, 1200, 5000, 1000}
+		return Tier{6, 40, 1200, 20480, 1000}
 	}
-	return Tier{2, 8, 600, 3000, 600}
+	return Tier{2, 8, 600, 16384, 600}
 }
-func (t Tier) Reserve() int64 { return int64(2*t.Input*3+t.Output*15) / 2 }
+
+// Both rounds may now stream a full answer. Reserve the worst case for
+// two byte-bounded requests and settle from provider usage when known.
+func (t Tier) Reserve() int64 { return int64(t.Input*3 + t.Output*15) }
 
 type KeyPayload struct {
 	Name     string  `json:"name"`

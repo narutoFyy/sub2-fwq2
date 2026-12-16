@@ -4,6 +4,8 @@ import { ref, nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { localCode, sensitive, stream, json, turn, validKeyName } from '../protocol'
 import { useAssistantStore } from '../store'
+import AssistantReply from '../AssistantReply.vue'
+import { redact, historyOf } from '../privacy'
 import KeyCard from '../KeyCard.vue'
 import RedeemCard from '../RedeemCard.vue'
 import Entry from '@/components/layout/AssistantEntry.vue'
@@ -574,7 +576,15 @@ describe('Assistant R1 scope and display', () => {
     expect(w.get('button.task').attributes('disabled')).toBeUndefined()
     w.unmount()
   })
-  it('keeps at most two prior intents and hides secondary actions under More', async () => {
+  it.each([
+    '我使用官方订阅开局5次重连怎么解决',
+    '开局5次重连怎么解决',
+    '报错503咋办',
+    'Codex 一直转圈',
+    '为什么流式输出一半断了',
+    'Claude Code 提示代理错误',
+    '怎么切换模型'
+  ])('streams a natural question with failures disabled: %s', async (text) => {
     const sent: any[] = []
     vi.stubGlobal(
       'fetch',
@@ -582,23 +592,55 @@ describe('Assistant R1 scope and display', () => {
         if (url.pathname.endsWith('/config')) return reply({ ...base, remaining: 4, inference_enabled: true })
         const req = JSON.parse(opts.body)
         sent.push(req)
-        return sse(
-          req.turn_id,
-          'delta',
-          { text: '按冻结份额结算。' },
-          { intent: { client: 'codex', topic: 'my_balance', purpose: 'deduction' } }
+        const id = req.turn_id
+        return new Response(
+          bytes(
+            frame(1, 'status', { state: 'thinking' }, id) +
+              frame(2, 'delta', { text: '**Co' }, id) +
+              frame(3, 'delta', { text: 'dex** 请检查 `base_url`。' }, id) +
+              frame(4, 'done', { inferred: true }, id)
+          ),
+          { headers: { 'Content-Type': 'text/event-stream' } }
         )
       })
     )
     const w = drawer()
     await flushPromises()
-    for (let i = 0; i < 4; i++) {
-      await w.get('textarea').setValue('主余额和体验金先扣哪个？')
+    await w.get('textarea').setValue(text)
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(sent).toHaveLength(1)
+    expect(sent[0].text).toBe(text)
+    expect(sent[0].quick).toBeUndefined()
+    expect(w.get('.bot strong').text()).toBe('Codex')
+    expect(w.get('.bot code').text()).toBe('base_url')
+    expect(w.find('.tool').exists()).toBe(false)
+    expect(w.text()).not.toContain('此功能尚未开启')
+    w.unmount()
+  })
+  it('keeps four redacted exchanges and hides secondary actions under More', async () => {
+    const sent: any[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, opts) => {
+        if (url.pathname.endsWith('/config')) return reply({ ...base, remaining: 4, inference_enabled: true })
+        const req = JSON.parse(opts.body)
+        sent.push(req)
+        return sse(req.turn_id, 'delta', { text: '按冻结份额结算。' })
+      })
+    )
+    const w = drawer()
+    await flushPromises()
+    for (let i = 0; i < 6; i++) {
+      await w.get('textarea').setValue(i + '主余额和体验金先扣哪个？ sk-xxx')
       await w.get('form').trigger('submit')
       await flushPromises()
     }
-    expect(sent[3].context).toHaveLength(2)
-    expect(JSON.stringify(sent[3].context)).not.toContain('主余额')
+    expect(sent[5].history).toHaveLength(8)
+    expect(sent[5].history[0]).toEqual({ role: 'user', text: '1主余额和体验金先扣哪个？ [已脱敏密钥]' })
+    expect(sent[5].history[7]).toEqual({ role: 'assistant', text: '按冻结份额结算。' })
+    expect(JSON.stringify(sent)).not.toContain('sk-xxx')
+    expect(JSON.stringify(useAssistantStore().messages)).not.toContain('sk-xxx')
     expect(w.findAll('.chips button').length).toBeLessThanOrEqual(3)
     expect(w.text()).toContain('按冻结份额结算')
     await w.get('.chips [aria-expanded]').trigger('click')
@@ -842,6 +884,67 @@ describe('Assistant R2 write outcomes and name validation', () => {
     await flushPromises()
     expect(element('.grp')).toBeNull()
     expect(fetch.mock.calls.filter(([url]) => url.pathname.endsWith('/keys'))).toHaveLength(1)
+    w.unmount()
+  })
+})
+
+describe('Assistant private text and safe Markdown', () => {
+  it.each([
+    'sk-demo.abc123',
+    'Bearer aBcd.12345-XYZ',
+    '-----BEGIN RSA PRIVATE KEY-----\nshort\n-----END RSA PRIVATE KEY-----',
+    'AB12CD34-01234567-ABCD2345-12345678',
+    'STONE-8QK2-MX7D-41PA',
+    'redeem ABC123',
+    '兑换码：Axy-12345',
+    'test+user@example.invalid',
+    '203.0.113.5',
+    '2001:db8::1',
+    '::1',
+    'aBcdef0123456789QWER',
+    'https://server.invalid/secret'
+  ])('removes %s from both sides of history', (secret) => {
+    const text = '排查 ' + secret + ' 503'
+    expect(redact(text)).toMatch(/^排查 \[已脱敏.+\] 503$/)
+    const history = historyOf([
+      { text, reply: text },
+      { text: 'discard', reply: 'bad', error: 'aborted' }
+    ])
+    expect(history).toHaveLength(2)
+    expect(JSON.stringify(history)).not.toContain(secret)
+  })
+  it('redacts before truncating and excludes every non-text field', () => {
+    const row = {
+      text: '问'.repeat(140) + 'sk-secret',
+      reply: '答'.repeat(200),
+      facts: [ticket],
+      progress: [ticket]
+    }
+    const history = historyOf([row])
+    expect(history.map((m) => Array.from(m.text).length)).toEqual([144, 144])
+    expect(JSON.stringify(history)).not.toMatch(/sk-|opaque|action_token/)
+  })
+  it('reparses fragmented markup as native lists and inline text', async () => {
+    const w = mount(AssistantReply, { props: { text: '**Co' } })
+    expect(w.text()).toBe('**Co')
+    await w.setProps({ text: '**Codex**\n1. 核对 `base_url`\n2. 重启\n- 直连\n* 换节点' })
+    expect(w.get('strong').text()).toBe('Codex')
+    expect(w.get('code').text()).toBe('base_url')
+    expect(w.findAll('ol > li')).toHaveLength(2)
+    expect(w.findAll('ul > li')).toHaveLength(2)
+    w.unmount()
+  })
+  it.each([
+    '<img src=x onerror=alert(1)>',
+    '<script>alert(1)</script>',
+    '<svg onload=alert(1)>',
+    '[click](javascript:alert(1))',
+    '</code><iframe srcdoc=x>'
+  ])('renders hostile input as inert text: %s', (value) => {
+    const w = mount(AssistantReply, { props: { text: '**' + value + '**\n- `' + value + '`' } })
+    expect(w.find('img,script,svg,a,iframe,[onerror],[onload]').exists()).toBe(false)
+    expect(w.get('strong').text()).toBe(value)
+    expect(w.get('li code').text()).toBe(value)
     w.unmount()
   })
 })

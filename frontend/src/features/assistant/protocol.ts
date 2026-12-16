@@ -1,3 +1,4 @@
+import { modelToken, redact, type Message } from './privacy'
 import { buildApiUrl } from '@/api/url'
 import { refreshAuthTokens } from '@/api/tokenRefresh'
 
@@ -63,21 +64,11 @@ export interface Fact {
 }
 export interface Progress {
   tool?: Tool
-  state: 'thinking' | 'run' | 'done' | 'scope' | 'options'
+  state: 'thinking' | 'run' | 'done' | 'options'
   code?: string
   windows?: string[]
   ms?: number
   count?: number
-}
-export interface Intent {
-  topic: Tool
-  purpose: string
-  direction?: 'up' | 'down' | 'change'
-  client: Client
-  code?: string
-  proxy?: boolean
-  window?: string
-  step?: string
 }
 export interface Query {
   window?: string
@@ -85,7 +76,7 @@ export interface Query {
   coding?: boolean
 }
 export interface Request extends Query {
-  context?: Intent[]
+  history?: Message[]
   locale: 'en' | 'zh'
   text?: string
   quick?: Tool
@@ -111,7 +102,7 @@ export class RequestError extends Error {
   }
 }
 const credential =
-  /sk-|bearer|private key|:\/\/|@|(?:\d{1,3}\.){3}\d{1,3}|(?:[a-f\d]{0,4}:){3,}[a-f\d]{0,4}|[<>{}=]/i
+  /sk-|AIza|gh[po]_|xox[a-z]*-|bearer|private key|:\/\/|@|(?:\d{1,3}\.){3}\d{1,3}|(?:[a-f\d]{0,4}:){3,}[a-f\d]{0,4}|[<>{}=]/i
 export function localCode(text: string) {
   if (credential.test(text.replace(/(兑换码|redeem(?:ption)? code)\s*=/i, ''))) return ''
   const marked = text.match(/(?:兑换码|redeem(?:ption)? code)\s*[:：=]\s*([\da-z_-]{6,128})(?![\da-z_-])/i)
@@ -119,22 +110,15 @@ export function localCode(text: string) {
   // Recognise generated four-part codes and the older shop format. An
   // ordinary word after "redeem" is never an implied code.
   const explicit = text.match(/\b(?:[a-z0-9]{8}-){3}[a-z0-9]{8}\b|\b[a-f\d]{32}\b/i)
-  if (explicit) return explicit[0]
+  if (explicit && (!explicit[0].includes('-') || /\d/.test(explicit[0]))) return explicit[0]
   if (/(?:how (?:do i|can i|to)|where (?:do i|can i)|教程|怎么|如何|哪里).*(?:redeem|兑换)/i.test(text))
     return ''
   const token = text.match(/\b(?:[a-z\d]{4,12}-){2,5}[a-z\d]{4,12}\b|\b[a-z\d]{20,96}\b/i)?.[0]
-  if (token && /\d/.test(token) && /[a-z]/i.test(token)) return token
+  if (token && !modelToken.test(token) && /\d/.test(token) && /[a-z]/i.test(token)) return token
   return ''
 }
 export function sensitive(text: string) {
-  return (
-    !!localCode(text) ||
-    credential.test(text) ||
-    /[a-z0-9_]{20,}|(?:[a-z0-9]{4,}-){2,}[a-z0-9]{4,}/i.test(text)
-  )
-}
-export function uncertainCode(text: string) {
-  return /(?:兑换码?|redeem(?: code)?)\s*[:：]?\s*(?=[a-z\d_-]{6,})(?=[a-z\d_-]*\d)[a-z\d_-]+/i.test(text)
+  return redact(text) !== text.trim()
 }
 // Key names have a stricter credential boundary than free-form chat.
 // Mirrors assistant.ValidName, including the 16-character consecutive run.

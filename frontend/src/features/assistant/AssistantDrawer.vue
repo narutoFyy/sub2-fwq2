@@ -7,9 +7,6 @@ import {
   json,
   turn,
   localCode,
-  sensitive,
-  uncertainCode,
-  type Intent,
   type Query,
   RequestError,
   type Ticket,
@@ -20,6 +17,8 @@ import {
 } from './protocol'
 import { useCopy, at } from './copy'
 import I from './AssistantIcon.vue'
+import AssistantReply from './AssistantReply.vue'
+import { historyOf, redact } from './privacy'
 import FactCard from './FactCard.vue'
 import KeyCard from './KeyCard.vue'
 import RedeemCard from './RedeemCard.vue'
@@ -127,7 +126,6 @@ const suggested = computed(() => {
 const additional = computed(() =>
   shortcuts.filter((tool) => enabled(tool) && !suggested.value.includes(tool))
 )
-const history = () => store.messages.flatMap((m) => (m.intent ? [m.intent] : [])).slice(-2) as Intent[]
 function suggestion(i: number) {
   if (i === 1 && !enabled('plaza_quote')) return
   const text = w.value.suggestions[i]
@@ -257,8 +255,17 @@ function setDirty(id: number, value: boolean) {
     warned = false
   } else unsaved.delete(id)
 }
+// Only a standalone code belongs in the redemption form. Preserve the
+// surrounding question when someone includes credentials in a diagnosis.
+function standaloneCode(text: string) {
+  const code = localCode(text)
+  if (!code) return ''
+  const rest = text.replace(code, '').trim()
+  return !rest || /^(?:兑换码?|redeem(?:ption)?(?:\s+code)?)\s*[:：=]?$/i.test(rest) ? code : ''
+}
 function onPaste(e: ClipboardEvent) {
-  const code = localCode(e.clipboardData?.getData('text/plain') || '')
+  if (draft.value.trim()) return
+  const code = standaloneCode(e.clipboardData?.getData('text/plain') || '')
   if (code) {
     e.preventDefault()
     if (enabled('prepare_redeem')) void ask('prepare_redeem', '', code)
@@ -268,23 +275,16 @@ function onPaste(e: ClipboardEvent) {
 function submit() {
   const text = draft.value.trim()
   if (!text || !allow.value) return
-  const code = localCode(text)
+  const code = standaloneCode(text)
   draft.value = ''
   if (code) {
     if (enabled('prepare_redeem')) void ask('prepare_redeem', '', code)
     else notify(w.value.disabled + ' ' + w.value.readonlyRedeem)
     return
   }
-  if (uncertainCode(text)) {
-    notify(w.value.manualCode)
-    if (enabled('prepare_redeem')) void ask('prepare_redeem')
-    return
-  }
-  if (sensitive(text)) {
-    notify(w.value.privacy)
-    return
-  }
-  void ask(undefined, text)
+  const clean = redact(text)
+  if (clean) void ask(undefined, clean)
+  if (clean !== text) notify(w.value.privacy)
 }
 watch(draft, () =>
   nextTick(() => {
@@ -303,7 +303,7 @@ async function ask(quick?: Tool, text = '', code = '', client?: Client, query: Q
   if (!allow.value || currentSession() !== session) return
   notice.value = ''
   more.value = false
-  const prior = history()
+  const prior = quick ? undefined : historyOf(store.messages)
   const message = store.begin(text || (client === 'codex' ? 'Codex' : label(quick || '')))
   const request = new AbortController()
   const timeout = window.setTimeout(() => request.abort(), 40000)
@@ -324,17 +324,19 @@ async function ask(quick?: Tool, text = '', code = '', client?: Client, query: Q
         text: quick ? '' : text,
         locale: lang.value,
         client,
-        context: quick ? undefined : prior,
+        history: prior,
         window: query.window,
         quote_models: query.quote_models,
         coding: query.coding
       },
       request.signal,
       (f) => {
+        if (f.type !== 'status' || f.payload.state !== 'thinking') {
+          message.progress = message.progress.filter((item) => item.state !== 'thinking')
+          clearTimeout(slowTimer)
+          slow.value = false
+        }
         switch (f.type) {
-          case 'done':
-            message.intent = f.payload.intent
-            break
           case 'status': {
             const last = message.progress[message.progress.length - 1]
             if (last && last.tool === f.payload.tool)
@@ -453,7 +455,7 @@ function enter(e: KeyboardEvent) {
                 <I class="ti" name="ext" /><b>{{
                   i === 1 ? w.usage : i === 2 ? w.readonlyKeys : w.readonlyRedeem
                 }}</b
-                ><span>{{ w.original }}</span>
+                ><span>{{ i === 1 ? w.failuresOff : w.original }}</span>
               </RouterLink>
             </template>
           </div>
@@ -483,11 +485,14 @@ function enter(e: KeyboardEvent) {
           <div class="msg user">{{ m.text }}</div>
           <div v-if="m.progress.length" class="tools">
             <template v-for="(status, i) in m.progress" :key="i">
-              <div v-if="status.state === 'scope'" class="msg bot">
-                {{ w.only }} <RouterLink to="/chat" class="link">{{ w.chat }}</RouterLink>
-              </div>
-              <div v-else-if="status.state === 'options'" class="notice-options" role="status">
-                <span>{{ status.code === 'window' ? w.options : label(status.code || 'disabled') }}</span>
+              <div v-if="status.state === 'options'" class="notice-options" role="status">
+                <span>{{
+                  status.code === 'window'
+                    ? w.options
+                    : status.tool === 'my_failures'
+                      ? w.failuresOff
+                      : label(status.code || 'disabled')
+                }}</span>
                 <div v-if="status.windows" class="suggest-options">
                   <button
                     v-for="range in status.windows"
@@ -541,7 +546,7 @@ function enter(e: KeyboardEvent) {
               </div>
             </template>
           </div>
-          <div v-if="m.reply" class="msg bot">{{ m.reply }}</div>
+          <AssistantReply v-if="m.reply" :text="m.reply" />
           <template v-for="fact of m.facts" :key="fact.tool">
             <KeyCard
               v-if="fact.tool === 'prepare_key'"
@@ -609,7 +614,7 @@ function enter(e: KeyboardEvent) {
             :placeholder="w.placeholder"
             :maxlength="store.config?.max_chars"
             rows="1"
-            :disabled="!allow || low"
+            :disabled="!allow || low || store.config?.inference_enabled === false"
             @paste="onPaste"
             @keydown="enter"
           ></textarea>
@@ -621,7 +626,7 @@ function enter(e: KeyboardEvent) {
             class="send"
             type="submit"
             :aria-label="w.send"
-            :disabled="!allow || !draft.trim() || low"
+            :disabled="!allow || !draft.trim() || low || store.config?.inference_enabled === false"
           >
             <I name="up" />
           </button>

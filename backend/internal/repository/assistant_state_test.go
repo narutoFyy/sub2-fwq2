@@ -64,7 +64,7 @@ func TestAssistantGates(t *testing.T) {
 	turn := uuid.NewString()
 	l, e := s.Reserve(ctx, a, ip, turn, false, c)
 	require.NoError(t, e)
-	require.Equal(t, int64(13500), l.Reserved)
+	require.Equal(t, int64(58152), l.Reserved)
 	_, e = s.Reserve(ctx, a, ip, uuid.NewString(), false, c)
 	require.ErrorIs(t, e, assistant.ErrLimited)
 	require.NoError(t, s.Settle(ctx, l, 3000, 0))
@@ -100,7 +100,7 @@ func TestAssistantGates(t *testing.T) {
 	}
 	amount, e = server.Get(assistantPrefix + l.Day + ":cost")
 	require.NoError(t, e)
-	require.Equal(t, strconv.Itoa(3006+22500*5), amount)
+	require.Equal(t, strconv.Itoa(3006+76440*5), amount)
 	_, e = s.Reserve(ctx, a, ip, uuid.NewString(), true, c)
 	require.ErrorIs(t, e, assistant.ErrUnavailable)
 	server.FastForward(time.Minute)

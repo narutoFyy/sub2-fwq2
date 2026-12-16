@@ -196,21 +196,29 @@ func (h *AssistantHandler) Turn(c *gin.Context) {
 	paid, e := h.store.Paid(ctx, a)
 	if e != nil {
 		paid = false
-		e = nil
 	}
 	tier := assistant.Limits(paid)
 	if utf8.RuneCountInString(t.Text) > tier.Chars {
 		assistantError(c, assistant.ErrInvalid)
 		return
 	}
-	topic := t.Plan()
-	if issue := h.preflight(ctx, t, topic, cfg); issue != nil {
+	infer := t.Quick == ""
+	if infer {
+		if !cfg.Inference {
+			assistantError(c, assistant.ErrDisabled)
+			return
+		}
+		t.Text = assistant.Redact(t.Text)
+		if t.Text == "" {
+			assistantError(c, assistant.ErrInvalid)
+			return
+		}
+	} else if issue := h.preflight(ctx, t, t.Quick, cfg); issue != nil {
 		stream := startAssistantStream(c, t.ID)
 		_ = stream.send("status", issue)
 		_ = stream.send("done", gin.H{"inferred": false})
 		return
 	}
-	infer := cfg.Inference && t.Quick == "" && t.Intent.Explain()
 	cost := assistant.Cost{Backoff: assistant.Neutral}
 	var lease assistant.Lease
 	if infer {
@@ -225,30 +233,31 @@ func (h *AssistantHandler) Turn(c *gin.Context) {
 	stream := startAssistantStream(c, t.ID)
 	_, token, _ := strings.Cut(c.GetHeader("Authorization"), " ")
 	token = strings.TrimSpace(token)
-	lookup := func() (any, error) {
-		active := func() bool { return h.active(ctx, a, token, cfg) }
-		// A second, explicitly requested card is browser-only. It cannot expand
-		// the bound function result or create a second action.
-		summary, err := h.lookup(ctx, a, cfg, t, topic, active, stream.send)
-		if err == nil {
-			if extra := assistantCompanion(t, topic); extra != "" {
-				_, err = h.lookup(ctx, a, cfg, t, extra, active, stream.send)
-			}
-		}
-		return summary, err
-	}
-	if topic == "" {
-		_ = stream.send("status", gin.H{"state": "scope"})
-	} else if infer {
-		if stream.send("status", gin.H{"tool": topic, "state": "thinking"}) != nil {
+	active := func() bool { return h.active(ctx, a, token, cfg) }
+	if infer {
+		if stream.send("status", gin.H{"state": "thinking"}) != nil {
 			return
 		}
+		plaza := h.settings.GetModelPlazaRuntime(ctx)
+		lookup := func(call assistant.ToolCall) (any, error) {
+			query := t.WithCall(call)
+			if issue := h.preflight(ctx, query, call.Name, cfg); issue != nil {
+				if issue["code"] == "window" {
+					if err := stream.send("status", issue); err != nil {
+						return nil, err
+					}
+				}
+				return gin.H{"available": false, "reason": issue["code"]}, nil
+			}
+			return h.lookup(ctx, a, cfg, query, call.Name, active, stream.send)
+		}
 		cost, e = h.model.Run(ctx, assistant.BoundedRequest{
-			Config: cfg, Tier: tier, Topic: topic, Locale: t.Locale, Client: t.Client, Step: t.Step,
-			Intent: t.Intent, Context: t.Context, Explain: lease.Explain, Lookup: lookup,
+			Config: cfg, Tier: tier, Locale: t.Locale, Text: t.Text, History: t.History,
+			FailuresEnabled: h.settings.IsUserErrorViewAllowed(ctx), PlazaEnabled: plaza.Enabled && !plaza.ReadFailed,
+			Explain: lease.Explain, Lookup: lookup,
 		}, func(text string) error { return stream.send("delta", gin.H{"text": text}) })
 	} else {
-		_, e = lookup()
+		_, e = h.lookup(ctx, a, cfg, t, t.Quick, active, stream.send)
 	}
 	if e != nil || ctx.Err() != nil {
 		code := "unavailable"
@@ -260,11 +269,7 @@ func (h *AssistantHandler) Turn(c *gin.Context) {
 		_ = stream.send("error", gin.H{"code": code})
 		return
 	}
-	done := gin.H{"inferred": infer}
-	if topic != "" && topic != assistant.PrepareKey && topic != assistant.PrepareRedeem {
-		done["intent"] = t.Intent
-	}
-	_ = stream.send("done", done)
+	_ = stream.send("done", gin.H{"inferred": infer})
 }
 func startAssistantStream(c *gin.Context, id string) *assistantStream {
 	c.Header("Content-Type", "text/event-stream")
@@ -281,49 +286,43 @@ func (h *AssistantHandler) settle(ctx context.Context, l assistant.Lease, cost *
 	}
 }
 
-// Disabled or unsupported requests must not spend an inference turn. Validate
-// both the primary and any companion before sending either to the model.
-func (h *AssistantHandler) preflight(ctx context.Context, t assistant.Turn, topic string, cfg assistant.Config) gin.H {
-	for _, tool := range []string{topic, assistantCompanion(t, topic)} {
-		if tool == "" {
-			continue
+// Check quick actions before streaming and model-selected tools at execution.
+func (h *AssistantHandler) preflight(ctx context.Context, t assistant.Turn, tool string, cfg assistant.Config) gin.H {
+	issue := gin.H{"state": "options", "tool": tool, "code": "disabled"}
+	switch tool {
+	case assistant.Failures, assistant.UsageTool:
+		if tool == assistant.Failures && !h.settings.IsUserErrorViewAllowed(ctx) {
+			return issue
 		}
-		issue := gin.H{"state": "options", "tool": tool, "code": "disabled"}
-		switch tool {
-		case assistant.Failures, assistant.UsageTool:
-			if tool == assistant.Failures && !h.settings.IsUserErrorViewAllowed(ctx) {
-				return issue
+		if _, _, err := t.Period(tool, time.Now()); err != nil {
+			issue["code"] = "window"
+			if tool == assistant.Failures {
+				issue["windows"] = []string{"1h", "24h", "7d"}
+			} else {
+				issue["windows"] = []string{"today", "24h", "7d"}
 			}
-			if _, _, err := t.Period(tool, time.Now()); err != nil {
-				issue["code"] = "window"
-				if tool == assistant.Failures {
-					issue["windows"] = []string{"1h", "24h", "7d"}
-				} else {
-					issue["windows"] = []string{"today", "24h", "7d"}
-				}
-				return issue
-			}
-		case assistant.Quote:
-			rt := h.settings.GetModelPlazaRuntime(ctx)
-			if rt.ReadFailed {
-				issue["code"] = "unavailable"
-				return issue
-			}
-			if !rt.Enabled {
-				return issue
-			}
-			if len(t.Models) > 5 {
-				issue["code"] = "invalid"
-				return issue
-			}
-		case assistant.PrepareKey:
-			if !cfg.Keys {
-				return issue
-			}
-		case assistant.PrepareRedeem:
-			if !cfg.Redeem {
-				return issue
-			}
+			return issue
+		}
+	case assistant.Quote:
+		rt := h.settings.GetModelPlazaRuntime(ctx)
+		if rt.ReadFailed {
+			issue["code"] = "unavailable"
+			return issue
+		}
+		if !rt.Enabled {
+			return issue
+		}
+		if len(t.Models) > 5 {
+			issue["code"] = "invalid"
+			return issue
+		}
+	case assistant.PrepareKey:
+		if !cfg.Keys {
+			return issue
+		}
+	case assistant.PrepareRedeem:
+		if !cfg.Redeem {
+			return issue
 		}
 	}
 	return nil
@@ -356,36 +355,6 @@ func direction(now, before float64) string {
 		return "down"
 	}
 	return "unchanged"
-}
-
-func assistantCompanion(t assistant.Turn, topic string) string {
-	if t.Quick != "" {
-		return ""
-	}
-	text := strings.ToLower(t.Text)
-	has := func(words ...string) bool {
-		for _, word := range words {
-			if strings.Contains(text, word) {
-				return true
-			}
-		}
-		return false
-	}
-	switch topic {
-	case assistant.Failures:
-		if has("余额", "没钱", "balance", "credit") {
-			return assistant.BalanceTool
-		}
-	case assistant.BalanceTool:
-		if has("消费", "用量", "费用", "账单", "usage", "cost", "spend", "spent", "bill") {
-			return assistant.UsageTool
-		}
-	case assistant.Quote:
-		if has("接入", "教程", "配置", "安装", "setup", "install", "guide") {
-			return assistant.Guide
-		}
-	}
-	return ""
 }
 
 type assistantEmit func(string, any) error
@@ -436,7 +405,7 @@ func (h *AssistantHandler) lookup(ctx context.Context, a assistant.AuthSubject, 
 				}
 			}
 			info := gin.H{"has_usage": u.Requests > 0, "billing_modes": modes, "comparison": "unavailable"}
-			if e == nil && t.Intent.Purpose == "trend" {
+			if e == nil && t.Quick == "" {
 				prev, err := h.store.Usage(ctx, a, from.Add(-start.Sub(from)), from, 0)
 				if err == nil && prev.Requests > 0 && u.Requests > 0 {
 					info["comparison"] = "preceding_equal_period"
@@ -489,7 +458,7 @@ func (h *AssistantHandler) lookup(ctx context.Context, a assistant.AuthSubject, 
 			fact = gin.H{"items": items}
 			safe := []gin.H{}
 			for _, item := range items {
-				safe = append(safe, gin.H{"ref": item.Ref, "families": item.Families, "access": item.Access})
+				safe = append(safe, gin.H{"families": item.Families, "access": item.Access})
 			}
 			summary = gin.H{"items": safe[:min(len(safe), 6)]}
 		}
@@ -524,7 +493,7 @@ func (h *AssistantHandler) lookup(ctx context.Context, a assistant.AuthSubject, 
 		return nil, e
 	}
 	if action != nil {
-		return nil, emit("action", action)
+		return gin.H{"confirmation_required": true}, emit("action", action)
 	}
 	return summary, emit("fact", gin.H{"tool": topic, "data": fact, "as_of": start})
 }

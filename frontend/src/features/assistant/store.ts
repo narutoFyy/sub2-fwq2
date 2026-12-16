@@ -1,10 +1,9 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import type { Config, Fact, Progress, Intent } from './protocol'
+import type { Config, Fact, Progress } from './protocol'
 
 export interface Exchange {
   id: number
-  intent?: Intent
   text: string
   progress: Progress[]
   facts: Fact[]

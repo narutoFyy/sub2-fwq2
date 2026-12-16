@@ -1,8 +1,4 @@
-/**
- * 聊天页给小白看的模型名单：只显示这里列出的最新模型，按用途写一句大白话。
- * 有新模型时只改这一处；分组里没有的模型不会显示，所以可以提前写上还没上架的。
- * 第一项是默认模型（分组里没有它时，退到名单里第一个可用的）。
- */
+/** Optional copy and default order. Availability comes only from the selected key. */
 export interface ChatModelEntry {
   id: string
   name: string
@@ -59,24 +55,18 @@ export const CHAT_MODEL_CATALOG: ChatModelEntry[] = [
 
 /** 模型 id 对上名单项：完全相同，或是带日期的快照（如 claude-opus-5-5-20260922）。 */
 export function chatModelEntry(id: string): ChatModelEntry | undefined {
-  return CHAT_MODEL_CATALOG.find((entry) => id === entry.id || id.startsWith(`${entry.id}-20`))
+  return CHAT_MODEL_CATALOG.find((entry) => id === entry.id || (id.startsWith(entry.id) && /^-20\d{6}$/.test(id.slice(entry.id.length))))
 }
 
-/**
- * 把网关返回的模型列表收成名单里的最新模型，按名单顺序排。
- * 分组里一个名单模型都没有时（比如只开了旧模型的分组），原样返回，免得下拉框是空的。
- */
+/** Keep exact IDs (including distinct dated snapshots) for requests and preferences. */
 export function chatModelsFrom(models: string[]): string[] {
-  const picked: string[] = []
-  for (const entry of CHAT_MODEL_CATALOG) {
-    const hit = models.find((id) => chatModelEntry(id) === entry)
-    if (hit) picked.push(hit)
-  }
-  return picked.length ? picked : models
+  const rank = new Map(CHAT_MODEL_CATALOG.map((entry, index) => [entry.id, index]))
+  const order = (id: string) => rank.get(chatModelEntry(id)?.id ?? '') ?? rank.size
+  return [...new Set(models)].sort((a, b) => order(a) - order(b) || a.localeCompare(b, 'en', { numeric: true }))
 }
 
 export function chatModelLabel(id: string, zh: boolean): string {
   const entry = chatModelEntry(id)
-  if (!entry) return id
+  if (!entry || entry.id !== id) return id
   return `${entry.name} · ${zh ? entry.tag.zh : entry.tag.en}`
 }

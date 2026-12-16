@@ -72,6 +72,23 @@ describe('createChatEngine', () => {
     expect(state.selectedModel).toBe('claude-sonnet-4')
   })
 
+  it('defaults to a recommendation, preserves an eligible choice, and switches to the new key list', async () => {
+    const listModels = vi.fn().mockResolvedValueOnce(['MiniMax', 'gpt-6.3-astra', 'gemini-4-hydrogen'])
+      .mockResolvedValueOnce(['MiniMax', 'gemini-4-hydrogen']).mockResolvedValueOnce(['Z-model', 'gemini-next'])
+    const chat = engine({keys: [key(), key({id: 41, key: 'other'})], listModels})
+    await chat.load()
+    expect(chat.state.selectedModel).toBe('gemini-4-hydrogen')
+    await chat.selectModel('MiniMax')
+    await chat.selectKey(40)
+    expect(chat.state.selectedModel).toBe('MiniMax')
+    await chat.selectKey(41)
+    expect(listModels.mock.calls[2][0].apiKey).toBe('other')
+    expect(chat.state.models).toEqual(['gemini-next', 'Z-model'])
+    expect(chat.state.selectedModel).toBe('gemini-next')
+    await chat.selectModel('MiniMax')
+    expect(chat.state.selectedModel).toBe('gemini-next')
+  })
+
   it('keeps the live assistant message so streamed tokens stay on the same object', async () => {
     const box: { current?: ReturnType<typeof createChatEngine> } = {}
     const stream = vi.fn().mockImplementation(async ({ onDelta }) => {

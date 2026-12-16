@@ -160,6 +160,51 @@ describe('ChatView', () => {
     expect(wrapper.get('button.chat-send').attributes('disabled')).toBeDefined()
   })
 
+  it('shows every ID, searches raw IDs and resets the search after selection', async () => {
+    session.keys.value = [{ id: 40, name: 'main', status: 'active' } as ApiKey]
+    session.selectedKeyId.value = 40
+    session.models.value = ['claude-opus-5-5', 'claude-opus-5-5-20260922', 'gpt-6.3-astra', 'MiniMax', 'gemini-next']
+    session.selectedModel.value = session.models.value[0]
+    const wrapper = await mountChat()
+    await wrapper.get('.chat-model-btn').trigger('click')
+    expect(wrapper.findAll('[role="option"]')).toHaveLength(5)
+    expect(wrapper.text()).toContain('claude-opus-5-5-20260922')
+    await wrapper.get('input[type="search"]').setValue('ASTRA')
+    expect(wrapper.findAll('[role="option"]')).toHaveLength(1)
+    await wrapper.get('[role="option"]').trigger('click')
+    expect(session.selectModel).toHaveBeenCalledWith('gpt-6.3-astra')
+    await wrapper.get('.chat-model-btn').trigger('click')
+    expect(wrapper.findAll('[role="option"]')).toHaveLength(5)
+    wrapper.unmount()
+  })
+
+  it('only offers retry when the selected model belongs to the current key', async () => {
+    session.keys.value = [{ id: 40, name: 'main', status: 'active' } as ApiKey]
+    session.selectedKeyId.value = 40
+    session.activeId.value = 'thread'
+    session.conversations.value = [{
+      id: 'thread', keyId: 40, title: 'Thread', mode: 'chat', createdAt: 1, updatedAt: 1, model: 'old',
+      messages: [{ id: 'reply', role: 'assistant', status: 'error', content: 'Interrupted', createdAt: 1 }]
+    }]
+    session.selectedModel.value = 'old'
+    session.models.value = ['old']
+    const wrapper = await mountChat()
+    const retry = () => wrapper.findAll('button').find(button => button.text() === '重试')
+    expect(retry()).toBeDefined()
+    session.modelsLoading.value = true
+    session.models.value = []
+    await wrapper.vm.$nextTick()
+    expect(retry()).toBeUndefined()
+    session.modelsLoading.value = false
+    session.models.value = ['new']
+    await wrapper.vm.$nextTick()
+    expect(retry()).toBeUndefined()
+    session.selectedModel.value = 'new'
+    await wrapper.vm.$nextTick()
+    expect(retry()).toBeDefined()
+    wrapper.unmount()
+  })
+
   it('renders mapped billing errors', async () => {
     session.keys.value = [{ id: 40, name: 'main', status: 'active' } as ApiKey]
     session.selectedKeyId.value = 40

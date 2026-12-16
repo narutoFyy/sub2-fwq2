@@ -12,7 +12,7 @@ func sentenceEnd(s string, final bool) int {
 	for pos, ch := range s {
 		end := pos + utf8.RuneLen(ch)
 		switch ch {
-		case '。', '！', '？', '!', '?':
+		case '。', '！', '？', '!', '?', '\n':
 			return end
 		case '.':
 			if pos == 0 {
@@ -25,7 +25,7 @@ func sentenceEnd(s string, final bool) int {
 				continue
 			}
 			prev, _ := utf8.DecodeLastRuneInString(s[:pos])
-			if end == len(s) && !final && (unicode.IsDigit(prev) || len(word) == 2) {
+			if end == len(s) && !final {
 				continue
 			}
 			if end < len(s) {

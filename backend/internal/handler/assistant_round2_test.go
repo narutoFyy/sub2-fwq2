@@ -51,7 +51,7 @@ func TestAssistantQuoteTargetResolution(t *testing.T) {
 			turn := assistant.Turn{Text: tc.q, Locale: "zh", Timezone: "UTC", ID: uuid.NewString()}
 			for round := 0; round < 2; round++ {
 				require.NoError(t, turn.Normalize())
-				require.Equal(t, assistant.Quote, turn.Plan())
+				turn = turn.WithCall(assistant.ToolCall{Name: assistant.Quote})
 				fact, _, e := h.projectOffers(t.Context(), assistant.AuthSubject{}, turn, catalog, groups, time.Now())
 				require.NoError(t, e)
 				raw, e := json.Marshal(fact)
@@ -81,6 +81,35 @@ func TestAssistantQuoteTargetResolution(t *testing.T) {
 	}
 }
 
+func TestAssistantRedactedQuoteOffers(t *testing.T) {
+	price := .000002
+	var models []modelPlazaModel
+	for _, id := range []string{"claude-sonnet-4-6", "claude-fable-5-2", "gemini-4-hydrogen", "other-1"} {
+		models = append(models, modelPlazaModel{Name: id, Pricing: &userSupportedModelPricing{InputPrice: &price, OutputPrice: &price}})
+	}
+	groups := []assistantGroup{displayGroup(service.Group{ID: 1, Name: "Standard", RateMultiplier: 1}, nil, "zh")}
+	h := &AssistantHandler{store: quoteRefs{}}
+	for _, tc := range []struct {
+		q    string
+		want []string
+	}{
+		{"claude-sonnet-4-6 价格多少？", []string{"claude-sonnet-4-6"}},
+		{"claude-fable-5-2 和 gemini-4-hydrogen 哪个分组便宜？", []string{"claude-fable-5-2", "gemini-4-hydrogen"}},
+	} {
+		turn := assistant.Turn{Text: assistant.Redact(tc.q)}
+		fact, _, err := h.projectOffers(t.Context(), assistant.AuthSubject{}, turn, []modelPlazaGroup{{ID: 1, RateMultiplier: 1, Models: models}}, groups, time.Now())
+		require.NoError(t, err)
+		var got []string
+		offers, ok := fact["offers"].([]assistantOffer)
+		require.True(t, ok)
+		for _, offer := range offers {
+			got = append(got, offer.Model)
+			require.Equal(t, 2., *offer.Input)
+		}
+		require.ElementsMatch(t, tc.want, got)
+	}
+}
+
 type assistantUsagePeriods struct {
 	assistant.Store
 	previous, current assistant.Usage
@@ -107,7 +136,7 @@ func TestAssistantMeasuredDirections(t *testing.T) {
 		periods := &assistantUsagePeriods{current: assistant.Usage{Requests: 2, Actual: "2.00"}, previous: tc.previous}
 		h := &AssistantHandler{store: periods}
 		turn := assistant.Turn{Text: "为什么我最近用量变少了？", Locale: "zh", Client: "codex"}
-		topic := turn.Plan()
+		topic := assistant.UsageTool
 		summary, e := h.lookup(t.Context(), assistant.AuthSubject{UserID: 1, Role: service.RoleUser, SessionID: "local"}, assistant.Config{}, turn, topic, func() bool { return true }, func(string, any) error { return nil })
 		require.NoError(t, e)
 		require.Len(t, periods.windows, 2)

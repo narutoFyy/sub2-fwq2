@@ -32,9 +32,9 @@ func TestAssistantInput(t *testing.T) {
 			}
 		}
 	}
-	for input, tool := range map[string]string{"创建 API 密钥": PrepareKey, "报价模型": Quote, "how to redeem": Guide, "余额": BalanceTool, "check usage": UsageTool, "recent 429": Failures, "show groups": Groups, "兑换额度码": PrepareRedeem, "write a song": ""} {
-		turn := Turn{Text: input}
-		require.Equal(t, tool, turn.Plan())
+	for _, tool := range tools {
+		turn := Turn{ID: uuid.NewString(), Quick: tool, Locale: "zh", Timezone: "UTC"}
+		require.NoError(t, turn.Normalize())
 	}
 }
 
@@ -45,7 +45,11 @@ func modelResponse(body string) *http.Response {
 }
 func TestAssistantProtocol(t *testing.T) {
 	calls, lookups := 0, 0
-	b := BoundedRequest{Tier: Limits(false), Config: Defaults(), Topic: Guide, Client: "codex", Locale: "zh", Step: "import", Explain: true, Lookup: func() (any, error) { lookups++; return map[string]string{"step": "import"}, nil }}
+	b := BoundedRequest{Tier: Limits(false), Config: Defaults(), Text: "怎么导入 Codex？", Locale: "zh", Explain: true, Lookup: func(call ToolCall) (any, error) {
+		require.Equal(t, Guide, call.Name)
+		lookups++
+		return map[string]string{"step": "import"}, nil
+	}}
 	send := func(ctx context.Context, body []byte) (*http.Response, error) {
 		calls++
 		require.True(t, json.Valid(body))
@@ -88,67 +92,6 @@ func TestAssistantProtocol(t *testing.T) {
 	require.True(t, errors.Is(ctx.Err(), context.DeadlineExceeded))
 }
 
-func TestAssistantIntentRoundTrips(t *testing.T) {
-	prior := Intent{Topic: UsageTool, Client: "codex", Purpose: "trend"}
-	for _, tc := range []struct{ query, topic, semantic, knowledge, answer string }{
-		{"我用 Codex 配置代理老报 401 怎么办？", Failures, "HTTP 401 failures in Codex through a proxy", "proxy forwarding", "Codex 遇到 401 时，先检查代理是否转发了认证信息。"},
-		{"我最近消费怎么变高了？", UsageTool, "bill or usage increased", "equal periods", "缺少上期消费对照，无法判断费用上升的原因。"},
-		{"体验金和主余额先扣哪个？", BalanceTool, "Which is consumed first", "held trial portion", "普通消费先用有效体验金，批量任务按冻结份额结算。"},
-		{"最近账单怎么涨了？", UsageTool, "bill or usage increased", "without", "账单缺少对照数据，无法确认涨幅。"},
-		{"怎么导入 Codex？", Guide, "import for Codex", "CC Switch", "在密钥页打开 CC Switch 导入，选择 Codex 再启用。"},
-		{"Why did my bill go up?", UsageTool, "bill or usage increased", "equal periods", "Without a comparable period I cannot attribute increased spending."},
-		{"How do I redeem credits?", Guide, "redeem", "redeem", "Open the redemption page and enter the code there."},
-	} {
-		t.Run(tc.query, func(t *testing.T) {
-			turn := Turn{ID: uuid.NewString(), Text: tc.query, Locale: "zh", Timezone: "UTC", Context: []Intent{prior, prior}}
-			require.NoError(t, turn.Normalize())
-			require.Equal(t, tc.topic, turn.Plan())
-			require.True(t, turn.Intent.Explain())
-			b := BoundedRequest{Config: Defaults(), Tier: Limits(false), Topic: turn.Intent.Topic, Intent: turn.Intent, Context: turn.Context, Client: turn.Client, Locale: turn.Locale, Explain: true, Lookup: func() (any, error) { return map[string]string{"comparison": "unavailable"}, nil }}
-			calls := 0
-			var text string
-			_, e := RunGemini(t.Context(), b, func(_ context.Context, body []byte) (*http.Response, error) {
-				calls++
-				require.Contains(t, string(body), tc.semantic)
-				require.Contains(t, strings.ToLower(string(body)), strings.ToLower(tc.knowledge))
-				require.Contains(t, string(body), "Previous intents")
-				require.NotContains(t, string(body), tc.query)
-				if calls == 1 {
-					return modelResponse(strings.ReplaceAll(functionFrame, "guide_step", tc.topic)), nil
-				}
-				require.Contains(t, string(body), "unavailable")
-				return modelResponse(`data: {"candidates":[{"content":{"parts":[{"text":"` + tc.answer + `"}]},"finishReason":"STOP"}]}` + "\n\n"), nil
-			}, func(s string) error { text += s; return nil })
-			require.NoError(t, e)
-			require.Equal(t, tc.answer, text)
-			require.Equal(t, 2, calls)
-		})
-	}
-	for _, q := range []string{"我的余额", "最近消费", "24h报错", "我的账单", "o3-mini 价格", "How much did I spend?", "What is my balance?", "How many failures today?", "体验金什么时候到期"} {
-		turn := Turn{Text: q}
-		turn.Plan()
-		require.False(t, turn.Intent.Explain(), q)
-	}
-	for _, q := range []string{"那怎么处理？", "What about that proxy?"} {
-		turn := Turn{Text: q, ID: uuid.NewString(), Locale: "en", Timezone: "UTC", Context: []Intent{prior, {Topic: Failures, Client: "codex", Purpose: "diagnose", Proxy: true, Code: "401"}}}
-		require.NoError(t, turn.Normalize())
-		require.Equal(t, Failures, turn.Plan())
-		require.Equal(t, "401", turn.Intent.Code)
-		require.True(t, turn.Intent.Proxy)
-	}
-	for _, q := range []string{"How do I redeem credits?", "怎么兑换余额？", "Redeem balance"} {
-		turn := Turn{Text: q}
-		require.Equal(t, Guide, turn.Plan())
-	}
-	for _, q := range []string{"gpt-6.2 哪个分组便宜？", "o3-mini 价格", "madeup-77 价格", "foobar 价格", "How much does o3-mini cost?", "o3-mini 和 gpt-6.2 比价"} {
-		turn := Turn{Text: q}
-		require.Equal(t, Quote, turn.Plan())
-		require.NotEmpty(t, turn.Models)
-	}
-	turn := Turn{Text: "账单", Locale: "zh", ID: uuid.NewString(), Timezone: "UTC", Context: []Intent{{Topic: UsageTool, Purpose: "sk-test", Client: "codex"}}}
-	require.Error(t, turn.Normalize())
-}
-
 func TestAssistantFaultAttributionAndStreaming(t *testing.T) {
 	for _, tc := range []struct {
 		status int
@@ -164,7 +107,7 @@ func TestAssistantFaultAttributionAndStreaming(t *testing.T) {
 			resp := modelResponse("")
 			resp.StatusCode = tc.status
 			return resp, nil
-		}, nil, "", "", 400, nil)
+		}, nil, nil, "", 400, nil)
 		require.Error(t, err)
 		require.Equal(t, tc.want, r.backoff)
 	}
@@ -174,10 +117,10 @@ func TestAssistantFaultAttributionAndStreaming(t *testing.T) {
 	body := frame("Dr. Lee used 3.") + frame("14 units. Check proxy!") + frame("再试？已好！还没完") + frame(" A tail") + `data: {"candidates":[{"finishReason":"STOP"}]}` + "\n\n"
 	send := func(context.Context, []byte) (*http.Response, error) { return modelResponse(body), nil }
 	var parts []string
-	_, err := readModel(t.Context(), send, nil, "", "", 400, func(text string) error { parts = append(parts, text); return nil })
+	_, err := readModel(t.Context(), send, nil, nil, "", 400, func(text string) error { parts = append(parts, text); return nil })
 	require.NoError(t, err)
 	require.Equal(t, []string{"Dr. Lee used 3.14 units.", " Check proxy!", "再试？", "已好！", "还没完 A tail"}, parts)
-	r, err := readModel(t.Context(), send, nil, "", "", 400, func(string) error { return io.ErrClosedPipe })
+	r, err := readModel(t.Context(), send, nil, nil, "", 400, func(string) error { return io.ErrClosedPipe })
 	require.Error(t, err)
 	require.Equal(t, Neutral, r.backoff)
 }
@@ -185,7 +128,11 @@ func TestAssistantFaultAttributionAndStreaming(t *testing.T) {
 func TestAssistantPeriodPreflight(t *testing.T) {
 	for _, text := range []string{"今天为什么失败了？", "近1h消费", "近30天用量", "近17小时消费"} {
 		turn := Turn{Text: text, Timezone: "UTC"}
-		topic := turn.Plan()
+		topic := UsageTool
+		if strings.Contains(text, "失败") {
+			topic = Failures
+		}
+		turn = turn.WithCall(ToolCall{Name: topic})
 		_, _, err := turn.Period(topic, time.Now())
 		require.ErrorIs(t, err, ErrInvalid, text)
 	}

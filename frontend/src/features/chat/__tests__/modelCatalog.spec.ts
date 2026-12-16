@@ -2,16 +2,23 @@ import { describe, expect, it } from 'vitest'
 import { chatModelLabel, chatModelsFrom } from '../modelCatalog'
 
 describe('chat model catalog', () => {
-  it('keeps only the latest catalog models, in catalog order, default first', () => {
+  it('keeps all gateway IDs with the catalog first', () => {
     const gateway = ['gpt-5.5', 'grok-4.7', 'gemini-4-hydrogen', 'claude-fable-5-2', 'claude-sonnet-4-6', 'claude-opus-5-5', 'x-ai/grok', 'gpt-6.1-sol']
-    expect(chatModelsFrom(gateway)).toEqual(['claude-opus-5-5', 'claude-fable-5-2', 'gpt-6.1-sol', 'gemini-4-hydrogen'])
+    expect(chatModelsFrom(gateway)).toEqual(['claude-opus-5-5', 'claude-fable-5-2', 'gpt-6.1-sol', 'gemini-4-hydrogen', 'claude-sonnet-4-6', 'gpt-5.5', 'grok-4.7', 'x-ai/grok'])
   })
 
   it('accepts dated snapshots of a catalog model', () => {
     expect(chatModelsFrom(['claude-opus-5-5-20260922'])).toEqual(['claude-opus-5-5-20260922'])
   })
 
-  it('falls back to the raw list when no catalog model is available', () => {
+  it('distinguishes aliases and dated snapshots and removes exact duplicates only', () => {
+    const ids = ['gpt-6.3-astra', 'MiniMax', 'gemini-next', 'claude-opus-5-5-20260922', 'claude-opus-5-5']
+    expect(chatModelsFrom([...ids, ...ids])).toEqual([ids[4], ids[3], ids[2], ids[0], ids[1]])
+    expect(chatModelLabel(ids[3], true)).toBe(ids[3])
+    expect(chatModelsFrom([])).toEqual([])
+  })
+
+  it('keeps unlisted models when no catalog model is available', () => {
     expect(chatModelsFrom(['claude-sonnet-4-6', 'gpt-5.5'])).toEqual(['claude-sonnet-4-6', 'gpt-5.5'])
   })
 

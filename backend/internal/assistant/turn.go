@@ -29,16 +29,15 @@ func init() {
 }
 
 type Turn struct {
-	ID       string   `json:"turn_id"`
-	Context  []Intent `json:"context,omitempty"`
-	Intent   Intent   `json:"-"`
-	Models   []string `json:"quote_models,omitempty"`
-	Coding   bool     `json:"coding,omitempty"`
-	Text     string   `json:"text"`
-	Locale   string   `json:"locale"`
-	Timezone string   `json:"timezone"`
-	Client   string   `json:"client,omitempty"`
-	Page     string   `json:"page,omitempty"`
+	ID       string    `json:"turn_id"`
+	History  []Message `json:"history,omitempty"`
+	Models   []string  `json:"quote_models,omitempty"`
+	Coding   bool      `json:"coding,omitempty"`
+	Text     string    `json:"text"`
+	Locale   string    `json:"locale"`
+	Timezone string    `json:"timezone"`
+	Client   string    `json:"client,omitempty"`
+	Page     string    `json:"page,omitempty"`
 	// UI shortcuts and edits are always deterministic and never sent upstream.
 	Quick  string   `json:"quick,omitempty"`
 	Name   string   `json:"name,omitempty"`
@@ -62,11 +61,8 @@ const (
 
 var tools = []string{Guide, BalanceTool, UsageTool, Failures, Groups, Quote, PrepareKey, PrepareRedeem}
 var steps = []string{"shop", "redeem", "key", "install", "import", "enable", "verify"}
-var modelMention = regexp.MustCompile(`(?i)[a-z][a-z0-9]*(?:[-_./:][a-z0-9]+)+|\b[a-z]+[0-9][a-z0-9]*\b`)
 var modelID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/+-]{0,79}$`)
 var durationMention = regexp.MustCompile(`(?:^|[^a-z0-9.])([0-9]{1,4})\s*(hours?|days?|[hd]|天|小时)(?:$|[^a-z0-9])`)
-var explanationWords = regexp.MustCompile(`\b(?:how|why|which|explain|rules?|what if|what is|when)\b`)
-var statusMention = regexp.MustCompile(`(?i)\b(401|402|403|429|5[0-9]{2}|5xx)\b`)
 
 func containsAny(s string, words ...string) bool {
 	for _, w := range words {
@@ -78,8 +74,7 @@ func containsAny(s string, words ...string) bool {
 }
 
 // An explicit calendar period must never acquire the default rolling
-// window. Period rejects unsupported windows for both primary and companion
-// lookups, so the handler can return the existing choices before reservation.
+// window. Period rejects unsupported windows and offers explicit choices.
 const unsupportedWindow = "unsupported"
 
 func requestedWindow(text string) string {
@@ -119,21 +114,15 @@ func (t *Turn) Normalize() error {
 	}
 	if t.Client == "" {
 		t.Client = "claude-code"
-		if len(t.Context) > 0 && !strings.Contains(strings.ToLower(t.Text), "claude") {
-			t.Client = t.Context[len(t.Context)-1].Client
-		}
 		if strings.Contains(strings.ToLower(t.Text), "codex") {
 			t.Client = "codex"
 		}
 	}
-	if len(t.Context) > 2 || len(t.Models) > 5 {
+	history, err := cleanHistory(t.History)
+	if err != nil || len(t.Models) > 5 {
 		return ErrInvalid
 	}
-	for _, prior := range t.Context {
-		if !prior.valid() {
-			return ErrInvalid
-		}
-	}
+	t.History = history
 	if t.Model != "" {
 		if len(t.Models) > 0 {
 			return ErrInvalid
@@ -149,7 +138,7 @@ func (t *Turn) Normalize() error {
 		return ErrInvalid
 	}
 	t.Text = strings.TrimSpace(t.Text)
-	if t.Quick == "" && t.Text == "" || Sensitive(t.Text) || t.Quick != "" && !slices.Contains(tools, t.Quick) {
+	if t.Quick == "" && t.Text == "" || t.Quick != "" && t.Text != "" || t.Quick != "" && !slices.Contains(tools, t.Quick) {
 		return ErrInvalid
 	}
 	if t.Quick != PrepareKey && (t.Name != "" || len(t.Refs) > 0) || t.Name != "" && !ValidName(t.Name) || len(t.Refs) > 10 {
@@ -207,14 +196,13 @@ func (t Turn) Period(tool string, to time.Time) (time.Time, int, error) {
 }
 
 type BoundedRequest struct {
-	Intent                      Intent
-	Context                     []Intent
-	Config                      Config
-	Tier                        Tier
-	Topic, Locale, Client, Step string
-	Explain                     bool
-	// Lookup has a fixed, argument-free binding to this turn's scoped tool.
-	Lookup func() (any, error)
+	Config                        Config
+	Tier                          Tier
+	Text, Locale                  string
+	History                       []Message
+	FailuresEnabled, PlazaEnabled bool
+	Explain                       bool
+	Lookup                        func(ToolCall) (any, error)
 }
 type AssistantModel interface {
 	Run(context.Context, BoundedRequest, func(string) error) (Cost, error)

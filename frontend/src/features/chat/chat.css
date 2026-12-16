@@ -826,7 +826,9 @@
   z-index: 40;
   width: min(22rem, calc(100vw - 2.5rem));
   max-height: min(24rem, 55vh);
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   margin: 0;
   padding: 0.35rem;
   list-style: none;
@@ -835,6 +837,27 @@
   background: var(--chat-bg-raised);
   box-shadow: var(--chat-shadow);
   transform-origin: bottom left;
+}
+
+.chat-body.is-hero .chat-model-menu {
+  max-height: min(24rem, 35vh);
+}
+
+.chat-model-menu > ul {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.chat-model-search {
+  flex: none;
+  width: 100%;
+  padding: 0.6rem;
+  color: var(--chat-ink);
+  background: var(--chat-bg-raised);
+  border: 0;
+  border-bottom: 1px solid var(--chat-line);
+  font-size: 14px;
 }
 
 .chat-model-option {
