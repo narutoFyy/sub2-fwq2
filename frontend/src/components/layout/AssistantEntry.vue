@@ -106,8 +106,7 @@ onUnmounted(() => {
       />
       <ellipse cx="17.6" cy="6" rx="2.5" ry="1.9" fill="#be123c" />
     </svg>
-    {{ locale.startsWith('zh') ? '助理' : 'Assistant'
-    }}<kbd class="hidden rounded border border-zinc-500/30 px-1 text-xs sm:inline">⌘J</kbd>
+    {{ locale.startsWith('zh') ? 'AI 助理' : 'AI Assistant' }}
   </button>
   <Drawer v-if="visible && open" ref="panel" @close="close" />
 </template>
