@@ -1,7 +1,7 @@
 import type { GroupPlatform } from '@/types'
 import { buildCodexApiKeyAuthConfig } from '@/utils/codexAuthConfig'
 
-export const OPENAI_CC_SWITCH_CODEX_MODEL = 'gpt-6.1-sol'
+export const OPENAI_CC_SWITCH_CODEX_MODEL = 'gpt-6.3-astra'
 export const ANTHROPIC_CC_SWITCH_CLAUDE_MODEL = 'claude-opus-5-5'
 export const GROK_CC_SWITCH_MODEL = 'grok-4.5'
 
