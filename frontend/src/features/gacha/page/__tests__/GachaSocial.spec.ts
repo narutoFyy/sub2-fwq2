@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { getInviteLink, type GachaDrawRecord, type GachaStatus } from '@/api/gacha'
 import zh from '@/i18n/locales/zh/gacha'
 import en from '@/i18n/locales/en/gacha'
-import { GACHA_API_KEY, formatReward, resetGachaStatus, yuan } from '../../useGacha'
+import { GACHA_API_KEY, formatReward, resetGachaStatus, useGachaStatus, yuan } from '../../useGacha'
 import GachaPage from '../GachaPage.vue'
 import TenProgress from '../TenProgress.vue'
 import RecentWins from '../RecentWins.vue'
@@ -311,6 +311,33 @@ it.each(['refund', 'legacy', 'failure'])('refuses revoked or unverified awards o
   expect(dialog.html()).not.toContain('ABCD')
   expect(URL.revokeObjectURL).toHaveBeenCalled()
   dialog.unmount()
+})
+
+it('restores a verified link on the first retry after a legacy 404 and rechecks after the lookup', async () => {
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:fixture')
+    static revokeObjectURL = vi.fn()
+  })
+  api.checkShare.mockRejectedValueOnce(new Error('404'))
+  const page = mount(defineComponent({
+    components: { ShareDialog },
+    setup() {
+      const { status: shared } = useGachaStatus()
+      shared.value = status()
+      const terms = useInviteTerms(() => shared.value, () => true)
+      return { terms, cards: [record] }
+    },
+    template: '<ShareDialog :cards="cards" :invite="!!terms?.canInvite" />'
+  }), { global: { ...options(), stubs: { BaseDialog: { template: '<div><slot/><slot name="footer"/></div>' } } } })
+  await flushPromises()
+  expect(page.getComponent(ShareDialog).props('invite')).toBe(false)
+  expect(page.find('img').exists()).toBe(false)
+  await page.get('button').trigger('click')
+  await flushPromises()
+  expect(page.text()).toContain('ABCD')
+  expect(api.checkShare.mock.invocationCallOrder.at(-1)).toBeGreaterThan(api.getInviteLink.mock.invocationCallOrder.at(-1)!)
+  expect(mocks.poster).toHaveBeenCalledTimes(1)
+  page.unmount()
 })
 
 it('refreshes an already open preview and revokes the blob after voucher cancellation', async () => {

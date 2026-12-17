@@ -63,10 +63,20 @@ async function check(action: 'preview' | 'save' | 'copy' = 'preview') {
   errorKey.value = ''
   checking.value = true
   try {
-    const candidate = props.invite && api.inviteAvailable() ? await api.getInviteLink().catch(() => '') : ''
+    const lookup = () => api.getInviteLink().catch(() => '')
+    const requested = props.invite && api.inviteAvailable()
+    let candidate = requested ? await lookup() : ''
     if (stale()) return
-    const fresh = await load(true, props.cards)
+    let fresh = await load(true, props.cards)
     if (stale()) return
+    // A retry on a current node may restore eligibility suppressed by a legacy 404.
+    // Recheck the batch after this late lookup too, before using the recovered link.
+    if (!requested && fresh?.share_valid && props.invite && api.inviteAvailable() && inviteAmounts(fresh)?.canInvite) {
+      candidate = await lookup()
+      if (stale()) return
+      fresh = await load(true, props.cards)
+      if (stale()) return
+    }
     if (!fresh?.share_valid) {
       clear()
       errorKey.value = fresh ? 'gacha.share.unavailable' : 'gacha.share.unverified'

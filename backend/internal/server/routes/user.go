@@ -151,7 +151,7 @@ func RegisterUserRoutes(
 		{
 			gacha.GET("/status", h.Gacha.Status)
 			gacha.GET("/recent-wins", h.Gacha.RecentWins)
-		gacha.POST("/share-check", h.Gacha.ShareStatus)
+			gacha.POST("/share-check", h.Gacha.ShareStatus)
 			gacha.POST("/draw", h.Gacha.Draw)
 			gacha.GET("/history", h.Gacha.History)
 			gacha.GET("/collection", h.Gacha.Collection)
