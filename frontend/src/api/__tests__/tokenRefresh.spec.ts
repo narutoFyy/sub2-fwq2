@@ -46,6 +46,40 @@ describe('refreshAuthTokens', () => {
     vi.useRealTimers()
   })
 
+  it.each([false, true])('joins this document’s rotation if Web Locks are unavailable (denied=%s)', async denied => {
+    seedSession()
+    const { refreshAuthTokens, withLogoutLock, isSigningOut } = await import('@/api/tokenRefresh')
+    const { readSession } = await import('@/api/session')
+    const { key } = readSession()
+    let finish!: (response: ReturnType<typeof refreshedResponse>) => void
+    mockedPost.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const rotation = refreshAuthTokens()
+    if (denied) Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: { request: () => Promise.reject(new Error('permission denied')) }
+    })
+    const logout = vi.fn(async () => readSession().refreshToken === 'new-refresh')
+    const pending = withLogoutLock(key, logout)
+    await expect(refreshAuthTokens()).rejects.toThrow('Sign-out in progress')
+    expect(logout).not.toHaveBeenCalled()
+    finish(refreshedResponse())
+    await rotation
+    await expect(pending).resolves.toBe(true)
+    expect(logout).toHaveBeenCalledTimes(1)
+    expect(isSigningOut(key)).toBe(false)
+  })
+
+  it('does not replay a failed logout callback after acquiring the shared lock', async () => {
+    const { withLogoutLock, isSigningOut } = await import('@/api/tokenRefresh')
+    const request = vi.fn((_name: string, run: () => Promise<boolean>) => run())
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } })
+    const logout = vi.fn(async () => { throw new Error('storage blocked') })
+    await expect(withLogoutLock('login', logout)).rejects.toThrow('storage blocked')
+    expect(request).toHaveBeenCalledWith('sub2api-auth-token-refresh', expect.any(Function))
+    expect(logout).toHaveBeenCalledTimes(1)
+    expect(isSigningOut('login')).toBe(false)
+  })
+
   it('shares one refresh request between concurrent callers in the same document', async () => {
     seedSession()
     let resolveRequest!: (value: ReturnType<typeof refreshedResponse>) => void

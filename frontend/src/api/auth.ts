@@ -145,9 +145,7 @@ export async function getCurrentUser(candidate?: string) {
  * The store clears local state after verifying the originating session.
  * Optionally revokes the refresh token on the server
  */
-export async function logout(): Promise<void> {
-  const refreshToken = getRefreshToken()
-
+export async function logout(refreshToken = getRefreshToken()): Promise<void> {
   // Try to revoke the refresh token on the server
   if (refreshToken) {
     try {

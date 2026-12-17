@@ -9,6 +9,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useAuthStore } from '@/stores/auth'
+import { listenForSignout } from '@/api/session'
 
 const auth = useAuthStore()
 const check = () => auth.checkSession()
@@ -38,7 +39,9 @@ async function reload() {
   }
 }
 
+let stopListening: (() => void) | undefined
 onMounted(() => {
+  stopListening = listenForSignout(auth.receiveSignout)
   window.addEventListener('storage', check)
   window.addEventListener('focus', check)
   window.addEventListener('pageshow', check)
@@ -46,6 +49,7 @@ onMounted(() => {
   check()
 })
 onBeforeUnmount(() => {
+  stopListening?.()
   window.removeEventListener('storage', check)
   window.removeEventListener('focus', check)
   window.removeEventListener('pageshow', check)

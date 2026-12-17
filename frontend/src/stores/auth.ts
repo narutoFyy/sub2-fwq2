@@ -6,7 +6,8 @@
 import { defineStore } from 'pinia'
 import { ref, computed, readonly, nextTick } from 'vue'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
-import { bindSessionGuard, coldStartRecovery, publishSession, readSession, removeSession, type SessionSnapshot } from '@/api/session'
+import { bindSessionGuard, coldStartRecovery, publishSession, readSession, rememberedSignout, rememberSignout, removeSession, sameLogoutSession, type CleanupRetry, type SessionSnapshot } from '@/api/session'
+import { isSigningOut, withLogoutLock } from '@/api/tokenRefresh'
 import { useTutorialWelcomeStore } from '@/features/tutorials/welcomeStore'
 import type {
   User,
@@ -92,7 +93,7 @@ export const useAuthStore = defineStore('auth', () => {
   let recoverSnapshot: ReturnType<typeof coldStartRecovery>
   const invalidStartup = ref(false)
   const cleanupFailed = ref(false)
-  let retryCleanup: (() => boolean) | undefined
+  let retryCleanup: CleanupRetry | undefined
 
   // Invalidate the entire shell, including teleports, without logging out a newer session.
   function checkSession(session = readSession()): boolean {
@@ -103,16 +104,31 @@ export const useAuthStore = defineStore('auth', () => {
     return false
   }
 
+  function blockCleanup(retry: CleanupRetry, notify: boolean) {
+    retryCleanup = retry
+    cleanupFailed.value = true
+    sessionChanged.value = true
+    discardTabSession()
+    const current = readSession()
+    if (current.valid && current.sid && current.key === tabKey) rememberSignout(tabKey, notify)
+  }
+
+  function receiveSignout(key: unknown) {
+    if (!key || key !== tabKey || cleanupFailed.value) return
+    const original = readSession()
+    if (!original.valid || !original.sid || original.key !== key) return
+    blockCleanup(() => {
+      if (removeSession(original, true)) return 'cleared'
+      const latest = readSession()
+      if (latest.valid && !latest.token) return 'cleared'
+      if (latest.valid && latest.key !== key) return 'replaced'
+      return 'incomplete'
+    }, false)
+  }
+
   function bindTab() {
     tabKey = readSession().key
-    bindSessionGuard(checkSession, retry => {
-      // A failed local deletion (including a 401 in the transport) must still
-      // invalidate the tab and prevent further use of any persisted token.
-      retryCleanup = retry
-      cleanupFailed.value = true
-      sessionChanged.value = true
-      discardTabSession()
-    })
+    bindSessionGuard(checkSession, retry => blockCleanup(retry, true))
   }
 
   // A late sign-in must not overwrite a newer attempt or a peer's login, even from anonymous.
@@ -147,6 +163,7 @@ export const useAuthStore = defineStore('auth', () => {
   function checkAuth(): void {
     if (sessionChanged.value) return
     bindTab()
+    receiveSignout(rememberedSignout())
     recoverSnapshot = coldStartRecovery()
     invalidStartup.value = !!recoverSnapshot
     if (!checkSession()) return
@@ -190,7 +207,7 @@ export const useAuthStore = defineStore('auth', () => {
     if (!sessionChanged.value) return
     if (retryCleanup) {
       // If another session won the race, leave it intact and reopen a clean entry.
-      retryCleanup()
+      if (retryCleanup() === 'incomplete') throw new Error('Sign-out is incomplete')
       return
     }
     await recoverSnapshot?.()
@@ -266,13 +283,13 @@ export const useAuthStore = defineStore('auth', () => {
   async function performTokenRefresh(): Promise<void> {
     const owner = user.value?.id
     const key = tabKey
-    if (!refreshTokenValue.value || !checkSession()) {
+    if (isSigningOut(key) || !refreshTokenValue.value || !checkSession()) {
       return
     }
 
     try {
       const response = await authAPI.refreshToken()
-      if (key !== tabKey || owner !== user.value?.id || !checkSession()) return
+      if (isSigningOut(key) || key !== tabKey || owner !== user.value?.id || !checkSession()) return
 
       // Update state
       token.value = response.access_token
@@ -404,21 +421,39 @@ export const useAuthStore = defineStore('auth', () => {
   async function logout(): Promise<boolean> {
     const original = readSession()
     if (!checkSession(original)) return false
-    const key = tabKey
-    ++attempt
-    try {
-      // Call API logout (revokes refresh token on server)
-      await authAPI.logout()
-    } catch (err) {
-      // 服务端吊销失败（网络/5xx/超时）不应阻止本地登出，否则用户点了退出仍处于登录态。
-      console.warn('Logout API call failed, clearing local session anyway', err)
+    if (isSigningOut(original.key)) return false
+    // A legacy tab may replace credentials before the click without changing
+    // the generation. Without a family ID require the pair bound to this tab.
+    if (!original.sid && (original.token !== token.value || original.refreshToken !== refreshTokenValue.value)) {
+      sessionChanged.value = true
+      discardTabSession()
+      return false
     }
-    if (key !== tabKey || !checkSession()) return false
-    if (clearAuth(original)) return true
-    // Another tab may have rotated even though its owner and generation stayed the same.
-    sessionChanged.value = true
-    discardTabSession()
-    return false
+    ++attempt
+    stopAutoRefresh()
+    stopTokenRefresh()
+    const removed = await withLogoutLock(original.key, async () => {
+      // A lockless or older peer can rotate between the POST and its response.
+      // Retry only a proven successor of this login, never a new login by the same user.
+      for (let pass = 0; pass < 2; pass++) {
+        const current = readSession()
+        if (!checkSession(current) || !sameLogoutSession(original, current)) return false
+        try {
+          await authAPI.logout(current.refreshToken)
+        } catch {
+          // Local sign-out must remain available if the server cannot be reached.
+        }
+        if (!checkSession()) return false
+        if (clearAuth(current)) return true
+        if (cleanupFailed.value) return false
+      }
+      return false
+    })
+    if (!removed && tabKey === original.key) {
+      sessionChanged.value = true
+      discardTabSession()
+    }
+    return removed
   }
 
   /**
@@ -435,7 +470,7 @@ export const useAuthStore = defineStore('auth', () => {
     const key = tabKey
     const original = readSession()
     const owner = user.value.id
-    const changed = () => key !== tabKey || owner !== user.value?.id || !checkSession()
+    const changed = () => isSigningOut(key) || key !== tabKey || owner !== user.value?.id || !checkSession()
     if (changed()) throw new Error('Authentication session changed')
     try {
       const response = await authAPI.getCurrentUser()
@@ -518,6 +553,7 @@ export const useAuthStore = defineStore('auth', () => {
     invalidStartup: readonly(invalidStartup),
     cleanupFailed: readonly(cleanupFailed),
     recoverSession,
+    receiveSignout,
     checkSession,
     checkAuth,
     refreshUser,

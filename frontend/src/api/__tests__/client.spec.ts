@@ -369,6 +369,19 @@ describe('API Client', () => {
   // --- 401 Token 刷新 ---
 
   describe('401 Token 刷新', () => {
+    it('never attempts a nested refresh or clears storage for a logout 401', async () => {
+      const refresh = vi.spyOn(await import('@/api/tokenRefresh'), 'refreshAuthTokens')
+      localStorage.setItem('auth_token', 'access')
+      localStorage.setItem('refresh_token', 'current')
+      localStorage.setItem('auth_user', JSON.stringify({ id: 7 }))
+      const adapter = vi.fn(config => Promise.reject({ config, response: { status: 401 } }))
+      apiClient.defaults.adapter = adapter
+      await expect(apiClient.post('/auth/logout')).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+      expect(refresh).not.toHaveBeenCalled()
+      expect(adapter).toHaveBeenCalledTimes(1)
+      expect(localStorage.getItem('refresh_token')).toBe('current')
+    })
+
     it('刚刷新成功时发生换号也不会用新身份重放抽卡请求', async () => {
       localStorage.setItem('auth_token', 'a-access')
       localStorage.setItem('auth_user', JSON.stringify({ id: 7 }))

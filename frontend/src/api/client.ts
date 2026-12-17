@@ -13,7 +13,7 @@ import {
   shouldMarkUserUIRequest,
 } from './adminUIRequest'
 import { readSession, removeSession, sessionCurrent, type SessionSnapshot } from './session'
-import { refreshAuthTokens } from './tokenRefresh'
+import { isSigningOut, refreshAuthTokens } from './tokenRefresh'
 import { getAPIBaseURL } from './url'
 export { buildApiUrl, buildGatewayUrl } from './url'
 
@@ -201,6 +201,8 @@ apiClient.interceptors.response.use(
       if (status === 401 && !originalRequest._retry) {
         // A late 401 must neither clear a different user's session nor retry as that user.
         const session = readSession()
+        // Logout runs inside the refresh Web Lock and must never reacquire it.
+        if (url === '/auth/logout' || isSigningOut(session.key)) return Promise.reject(sessionChangedError())
         if (!sessionCurrent(session) || (originalRequest._session !== undefined && originalRequest._session !== session.key)) {
           return Promise.reject(sessionChangedError())
         }
@@ -236,7 +238,7 @@ apiClient.interceptors.response.use(
             // A stale request must never destroy a session that was logged out or replaced while
             // its refresh was in flight (for example, when another tab signs in as another user).
             const sessionChanged =
-              localStorage.getItem('refresh_token') !== refreshToken ||
+              isSigningOut(session.key) || localStorage.getItem('refresh_token') !== refreshToken ||
               readSession().key !== session.key || !sessionCurrent()
             if (sessionChanged) {
               return Promise.reject(sessionChangedError())

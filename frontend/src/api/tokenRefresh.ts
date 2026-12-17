@@ -1,6 +1,6 @@
 import axios from 'axios'
 import type { ApiResponse } from '@/types'
-import { readSession, sessionCurrent, tokenMatchesOwner } from './session'
+import { readSession, sameTokenFamily, sessionCurrent, tokenMatchesOwner } from './session'
 import { getAPIBaseURL } from './url'
 
 const AUTH_TOKEN_KEY = 'auth_token'
@@ -33,6 +33,40 @@ interface AuthSnapshot {
 }
 
 const inFlight = new Map<string, Promise<RefreshTokenResponse>>()
+
+const signingOut = new Set<string>()
+
+export function isSigningOut(key: string) {
+  return signingOut.has(key)
+}
+
+// Serialize explicit sign-out behind rotation, including refreshes in legacy tabs.
+// Without Web Locks we can still join this document's current rotation.
+export async function withLogoutLock(key: string, logout: () => Promise<boolean>): Promise<boolean> {
+  if (signingOut.has(key)) return false
+  signingOut.add(key)
+  try {
+    let acquired = false
+    try {
+      if (typeof navigator !== 'undefined' && navigator.locks) {
+        return await navigator.locks.request(TOKEN_REFRESH_LOCK_NAME, async () => {
+          acquired = true
+          await new Promise(resolve => window.setTimeout(resolve, PEER_REFRESH_POLL_MS))
+          return logout()
+        })
+      }
+    } catch (error) {
+      // Some restricted contexts expose locks but deny the request. Only
+      // fall back before entering the critical section, never replay its work.
+      if (acquired) throw error
+    }
+    const pending = inFlight.get(key)
+    if (pending) await pending.catch(() => undefined)
+    return await logout()
+  } finally {
+    signingOut.delete(key)
+  }
+}
 
 function readAuthSnapshot(): AuthSnapshot {
   const refreshToken = localStorage.getItem(REFRESH_TOKEN_KEY)
@@ -152,8 +186,16 @@ async function requestTokenPair(
       !sameSession(snapshot)
     ) {
       const peerResult = readPeerRefreshResult(snapshot, failedAccessToken)
-      if (peerResult) {
-        return peerResult
+      if (peerResult) return peerResult
+      // A lockless peer may already have signed out while this response was
+      // in transit. Revoke the unpublished successor without sending cookies
+      // or touching a newer login. Never persist it over the sign-out.
+      if (sameTokenFamily(snapshot.accessToken, payload.data.access_token, snapshot.userID) &&
+          readSession().refreshToken !== payload.data.refresh_token) {
+        void fetch(`${getAPIBaseURL()}/auth/logout`, {
+          method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh_token: payload.data.refresh_token }), keepalive: true
+        }).catch(() => undefined)
       }
       throw new Error('Session changed during token refresh')
     }
@@ -230,6 +272,7 @@ export function refreshAuthTokens(
   } catch (error) {
     return Promise.reject(error)
   }
+  if (isSigningOut(snapshot.key)) return Promise.reject(new Error('Sign-out in progress'))
   const current = inFlight.get(snapshot.key)
   if (current) return current
   const pending = runRefresh(snapshot, options)

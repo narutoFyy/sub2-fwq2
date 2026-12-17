@@ -86,8 +86,31 @@ describe('useAuthStore', () => {
     expect(localStorage.getItem('refresh_token')).toBeNull()
   })
 
-  it('never clears a peer that completed sign-in during the recovery delay', async () => {
-    localStorage.setItem('auth_generation', 'switching')
+  it.each(['refresh_token', 'auth_user', 'token_expires_at'])('offers cleanup for orphaned %s without restoring it', async key => {
+    localStorage.setItem(key, key === 'auth_user' ? JSON.stringify(fakeUser) : 'orphan')
+    localStorage.setItem('unrelated', 'keep')
+    const store = useAuthStore()
+    store.checkAuth()
+    expect(store.invalidStartup).toBe(true)
+    expect(store.isAuthenticated).toBe(false)
+    const pending = store.recoverSession()
+    await vi.advanceTimersByTimeAsync(250)
+    await pending
+    expect(mockGetCurrentUser).not.toHaveBeenCalled()
+    expect(mockRefreshToken).not.toHaveBeenCalled()
+    expect(localStorage.getItem(key)).toBeNull()
+    expect(localStorage.getItem('unrelated')).toBe('keep')
+  })
+
+  it('leaves an anonymous startup alone', () => {
+    const store = useAuthStore()
+    store.checkAuth()
+    expect(store.invalidStartup || store.sessionChanged || store.isAuthenticated).toBe(false)
+    expect(mockRefreshToken).not.toHaveBeenCalled()
+  })
+
+  it.each(['auth_generation', 'refresh_token'])('never clears a peer completing login after a partial %s', async key => {
+    localStorage.setItem(key, 'switching')
     const store = useAuthStore()
     store.checkAuth()
     const pending = store.recoverSession()
@@ -311,14 +334,96 @@ describe('useAuthStore', () => {
       expect(localStorage.getItem('token_expires_at')).toBe('5000')
     })
 
-    it.each(['logout', 'me'])('does not erase another tab’s same-owner rotation on a late %s response', async path => {
-      const store = await signedIn()
-      if (path === 'me') mockGetCurrentUser.mockRejectedValueOnce({ status: 401 })
-      const pending = path === 'logout' ? store.logout() : store.refreshUser()
+    const family = 'a'.repeat(32)
+    const tokenFor = (sid: string, n = 1) => 'test.' + btoa(JSON.stringify({ user_id: fakeUser.id, sid, n })) + '.signed'
+    async function signedInWithFamily() {
+      mockLogin.mockResolvedValue({ ...fakeAuthResponse, access_token: tokenFor(family) })
+      mockLogout.mockResolvedValue(undefined)
+      const store = useAuthStore()
+      await store.login({ email: fakeUser.email, password: 'local' })
+      return store
+    }
+
+    it.each([1, 2])('revokes the latest same-family rotation during an explicit sign-out (JWT version %s)', async n => {
+      const store = await signedInWithFamily()
+      mockLogout.mockImplementationOnce(async () => {
+        localStorage.setItem('auth_token', tokenFor(family, n))
+        localStorage.setItem('refresh_token', 'rotated')
+      })
+      expect(await store.logout()).toBe(true)
+      expect(mockLogout.mock.calls.map(call => call[0])).toEqual([fakeAuthResponse.refresh_token, 'rotated'])
+      expect(readSession()).toMatchObject({ token: null, refreshToken: null, owner: null })
+    })
+
+    it('keeps a same-family successor on an automatic 401', async () => {
+      const store = await signedInWithFamily()
+      mockGetCurrentUser.mockRejectedValueOnce({ status: 401 })
+      const pending = store.refreshUser()
+      localStorage.setItem('auth_token', tokenFor(family, 2))
       localStorage.setItem('refresh_token', 'rotated')
-      if (path === 'logout') expect(await pending).toBe(false)
-      else await expect(pending).rejects.toMatchObject({ status: 401 })
-      expect(readSession()).toMatchObject({ owner: fakeUser.id, token: fakeAuthResponse.access_token, refreshToken: 'rotated' })
+      await expect(pending).rejects.toMatchObject({ status: 401 })
+      expect(readSession()).toMatchObject({ token: tokenFor(family, 2), refreshToken: 'rotated' })
+      expect(mockLogout).not.toHaveBeenCalled()
+    })
+
+    it.each(['auth_token', 'refresh_token'])('protects a legacy same-user change of %s before the click', async key => {
+      const store = await signedIn()
+      localStorage.setItem(key, 'unverified-replacement')
+      expect(await store.logout()).toBe(false)
+      expect(store.sessionChanged).toBe(true)
+      expect(store.isAuthenticated).toBe(false)
+      expect(mockLogout).not.toHaveBeenCalled()
+      expect(localStorage.getItem(key)).toBe('unverified-replacement')
+    })
+
+    it.each(['new sid', 'new generation', 'missing sid', 'malformed sid'])('does not chase a replacement with %s', async kind => {
+      const store = kind === 'missing sid' ? await signedIn() : await signedInWithFamily()
+      mockLogout.mockImplementationOnce(async () => {
+        if (kind === 'new generation') publishSession(tokenFor(family), fakeUser, 'other')
+        if (kind === 'new sid') localStorage.setItem('auth_token', tokenFor('b'.repeat(32)))
+        if (kind === 'malformed sid') localStorage.setItem('auth_token', tokenFor('  '))
+        localStorage.setItem('refresh_token', 'other')
+      })
+      expect(await store.logout()).toBe(false)
+      expect(mockLogout).toHaveBeenCalledTimes(1)
+      expect(readSession().refreshToken).toBe('other')
+      expect(store.sessionChanged).toBe(true)
+    })
+
+    it('does not sign out the same user in a different legacy login even before the storage event', async () => {
+      const store = await signedInWithFamily()
+      localStorage.setItem('auth_token', tokenFor('c'.repeat(32)))
+      localStorage.setItem('refresh_token', 'new-login')
+      expect(await store.logout()).toBe(false)
+      expect(mockLogout).not.toHaveBeenCalled()
+      expect(readSession().refreshToken).toBe('new-login')
+    })
+
+    it.each(['profile', 'cleared', 'different login', 'unknown'])('reconciles a retry after %s', async kind => {
+      const store = await signedInWithFamily()
+      const write = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('denied') })
+      const remove = vi.spyOn(localStorage, 'removeItem').mockImplementation(() => { throw new Error('denied') })
+      expect(await store.logout()).toBe(false)
+      write.mockRestore()
+      remove.mockRestore()
+      if (kind === 'profile') localStorage.setItem('auth_user', JSON.stringify({ ...fakeUser, balance: 321 }))
+      if (kind === 'cleared') {
+        for (const key of ['auth_user', 'auth_token', 'refresh_token', 'token_expires_at']) localStorage.removeItem(key)
+        localStorage.setItem('auth_generation', 'logged-out')
+      }
+      if (kind === 'different login') {
+        localStorage.setItem('auth_token', tokenFor('b'.repeat(32)))
+        localStorage.setItem('refresh_token', 'other')
+      }
+      if (kind === 'unknown') {
+        localStorage.setItem('auth_user', '{')
+        await expect(store.recoverSession()).rejects.toThrow('incomplete')
+        expect(readSession().refreshToken).toBe(fakeAuthResponse.refresh_token)
+        localStorage.setItem('auth_user', JSON.stringify(fakeUser))
+      }
+      await store.recoverSession()
+      if (kind === 'different login') expect(readSession().refreshToken).toBe('other')
+      else expect(readSession()).toMatchObject({ token: null, refreshToken: null, owner: null })
     })
   })
 
@@ -391,6 +496,7 @@ describe('useAuthStore', () => {
       store.checkAuth()
 
       expect(store.hasPendingAuthSession).toBe(true)
+      expect(store.invalidStartup || store.sessionChanged).toBe(false)
       expect(store.pendingAuthSession).toEqual({
         token: 'pending-token',
         token_field: 'pending_auth_token',

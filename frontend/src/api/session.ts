@@ -5,42 +5,100 @@ const writing = 'switching'
 export interface SessionSnapshot {
   key: string
   owner: number | null
+  sid: string | null
   token: string | null
   refreshToken: string | null
   valid: boolean
 }
 
 // This is only a consistency check for mixed/legacy tabs. Authentication remains server-side.
-export function tokenMatchesOwner(token: string, owner: number | null): boolean {
-  const parts = token.split('.')
-  if (parts.length !== 3) return true
+function tokenIdentity(token: string | null, owner: number | null) {
+  const parts = token?.split('.')
+  if (!parts || parts.length !== 3) return { valid: true, sid: null }
   try {
     const claims = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')))
-    return owner !== null && claims.user_id === owner
+    const valid = owner !== null && claims.user_id === owner
+    // GenerateTokenPair uses a 16-byte random family ID. Never adopt a
+    // replacement pair solely because its user ID or a missing sid matches.
+    const sid = valid && parts[0] && parts[2] && typeof claims.sid === 'string' &&
+      /^[a-f0-9]{32}$/.test(claims.sid) ? claims.sid : null
+    return { valid, sid }
   } catch {
-    return false
+    return { valid: false, sid: null }
   }
+}
+
+export function tokenMatchesOwner(token: string, owner: number | null): boolean {
+  return tokenIdentity(token, owner).valid
+}
+
+export function sameTokenFamily(first: string | null, second: string, owner: number | null): boolean {
+  const sid = tokenIdentity(first, owner).sid
+  return sid !== null && sid === tokenIdentity(second, owner).sid
+}
+
+export function sameLogoutSession(original: SessionSnapshot, current: SessionSnapshot): boolean {
+  if (!original.valid || !current.valid || original.key !== current.key || !original.owner || !original.token || !current.token) return false
+  if (original.token === current.token && original.refreshToken === current.refreshToken) return true
+  return !!original.refreshToken && !!current.refreshToken && !!original.sid && original.sid === current.sid
 }
 
 export function readSession(): SessionSnapshot {
   const generation = localStorage.getItem(generationKey)
   const token = localStorage.getItem('auth_token')
+  const refreshToken = localStorage.getItem('refresh_token')
+  const profile = localStorage.getItem('auth_user')
   let owner: number | null = null
   try {
-    const id = JSON.parse(localStorage.getItem('auth_user') || 'null')?.id
+    const id = JSON.parse(profile || 'null')?.id
     if (Number.isSafeInteger(id) && id > 0) owner = id
   } catch { /* checkAuth handles a corrupt profile */ }
+  const { valid, sid } = tokenIdentity(token, owner)
+  // An interrupted token-first deletion is not a usable anonymous session.
+  // Never try to restore it from a leftover refresh token.
+  const partial = !token && (profile !== null || refreshToken !== null || localStorage.getItem('token_expires_at') !== null)
   return {
-    key: `${generation ?? 'legacy'}:${token ? 'signed' : 'anonymous'}:${owner}`,
-    owner, token, refreshToken: localStorage.getItem('refresh_token'),
-    valid: token !== '' && !generation?.startsWith(writing) && generation === localStorage.getItem(generationKey) &&
-      (!token || tokenMatchesOwner(token, owner))
+    key: `${generation ?? 'legacy'}:${token ? 'signed' : 'anonymous'}:${owner}:${sid ?? ''}`,
+    owner, sid, token, refreshToken,
+    valid: valid && !partial && token !== '' && !generation?.startsWith(writing) &&
+      generation === localStorage.getItem(generationKey)
   }
+}
+
+// If Web Storage is completely read-only, the exact login can still be
+// blocked in live peers and on reload of this history entry. No bearer or
+// refresh token, profile or URL is written. This is not server revocation.
+const blockedLogin = 'sub2api-interrupted-signout'
+
+export function rememberedSignout(): unknown {
+  return window.history.state?.[blockedLogin]
+}
+
+export function rememberSignout(key: string, notify: boolean) {
+  try {
+    window.history.replaceState({ ...window.history.state, [blockedLogin]: key }, '')
+  } catch { /* Some embedded browsers restrict history as well. */ }
+  if (!notify || !window.BroadcastChannel) return
+  try {
+    const channel = new window.BroadcastChannel(blockedLogin)
+    channel.postMessage(key)
+    channel.close()
+  } catch { /* The initiating document stays blocked. */ }
+}
+
+export function listenForSignout(receive: (key: unknown) => void) {
+  if (!window.BroadcastChannel) return
+  try {
+    const channel = new window.BroadcastChannel(blockedLogin)
+    channel.onmessage = event => receive(event.data)
+    return () => channel.close()
+  } catch { /* Storage and focus events remain active. */ }
 }
 
 // Avoid importing Pinia into the transport. The store binds this at router initialization.
 let checkTab: ((session: SessionSnapshot) => boolean) | undefined
-let cleanupFailed: ((retry: () => boolean) => void) | undefined
+export type CleanupRetry = () => 'cleared' | 'replaced' | 'incomplete'
+let cleanupFailed: ((retry: CleanupRetry) => void) | undefined
 export function bindSessionGuard(guard: typeof checkTab, onFailure?: typeof cleanupFailed) {
   checkTab = guard
   cleanupFailed = onFailure
@@ -107,6 +165,23 @@ export function removeSession(expected: SessionSnapshot, clearPending = false): 
       current.refreshToken !== expected.refreshToken || current.valid !== expected.valid) return false
 
   const matches = () => keys.every((key, i) => localStorage.getItem(key) === remaining[i])
+  function retry(): ReturnType<CleanupRetry> {
+    // A peer /me may update profile fields while removal is blocked. Accept
+    // just that change. Every credential and generation is still compared.
+    const index = keys.indexOf('auth_user')
+    const raw = localStorage.getItem('auth_user')
+    if (remaining[index] && raw && expected.owner && raw !== remaining[index]) {
+      try {
+        if (JSON.parse(raw)?.id === expected.owner) remaining[index] = raw
+      } catch { /* A damaged profile is not evidence of continuity. */ }
+    }
+    if (erase()) return 'cleared'
+    const latest = readSession()
+    if (latest.valid && !latest.token && !latest.refreshToken && !latest.owner &&
+        keys.every(key => key === generationKey || localStorage.getItem(key) === null)) return 'cleared'
+    if (latest.valid && latest.token && latest.owner && latest.key !== expected.key) return 'replaced'
+    return 'incomplete'
+  }
   function erase(): boolean {
     try {
       for (const [i, key] of keys.entries()) {
@@ -126,7 +201,7 @@ export function removeSession(expected: SessionSnapshot, clearPending = false): 
           remaining[0] = ''
         }
       } catch { /* Read-only storage: keep the tab blocked and offer retry. */ }
-      cleanupFailed?.(erase)
+      cleanupFailed?.(retry)
       throw error
     }
   }
