@@ -273,6 +273,8 @@ export default {
         provider: '验证服务商',
         providerTurnstile: 'Cloudflare Turnstile',
         providerTencent: '腾讯天御验证码',
+        providerLocal: '本地拼图滑块验证码',
+        localHint: '无需外部密钥。注册、发送验证码和找回密码时需要验证，密码登录连续失败 3 次后触发。选择此项会关闭其他验证码。',
         providerAliyun: '阿里云验证码 2.0'
       },
       tencentCaptcha: {
@@ -283,7 +285,7 @@ export default {
         keepExisting: '留空以保留当前值',
         configured: '已配置，留空不会覆盖。',
         required: '启用前必须填写此项。',
-        mutualExclusion: '腾讯天御验证码与 Cloudflare Turnstile、阿里云验证码互斥，开启其中一个会自动关闭其它。',
+        mutualExclusion: '腾讯天御验证码与 Cloudflare Turnstile、阿里云验证码、本地拼图滑块互斥，开启其中一个会自动关闭其它。',
         region: '服务站点',
         regionCn: '中国站',
         regionIntl: '国际站',

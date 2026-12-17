@@ -9,6 +9,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -38,18 +39,7 @@ func (s *SettingService) UpdateSettings(ctx context.Context, settings *SystemSet
 // UpdateSettingsOmitting persists system settings, leaving the keys in omitted
 // at their stored value.
 func (s *SettingService) UpdateSettingsOmitting(ctx context.Context, settings *SystemSettings, omitted OmittedSettingKeys) error {
-	updates, err := s.buildSystemSettingsUpdates(ctx, settings)
-	if err != nil {
-		return err
-	}
-	omitted.dropFrom(updates)
-
-	if err := s.settingRepo.SetMultiple(ctx, updates); err != nil {
-		return err
-	}
-	s.refreshCachedSettingsAfterWrite(ctx, settings, omitted)
-	InvalidateModelPlazaCache()
-	return nil
+	return s.UpdateSettingsWithAuthSourceDefaultsOmitting(ctx, settings, nil, omitted)
 }
 
 // UpdateSettingsWithAuthSourceDefaults persists system settings and auth-source defaults in a single write.
@@ -74,8 +64,7 @@ func (s *SettingService) UpdateSettingsWithAuthSourceDefaultsOmitting(ctx contex
 		updates[key] = value
 	}
 	omitted.dropFrom(updates)
-
-	if err := s.settingRepo.SetMultiple(ctx, updates); err != nil {
+	if err := s.saveSystemSettings(ctx, updates); err != nil {
 		return err
 	}
 	s.refreshCachedSettingsAfterWrite(ctx, settings, omitted)
@@ -226,6 +215,7 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	}
 	updates[SettingKeyTencentCaptchaRegion] = normalizeTencentCaptchaRegion(settings.TencentCaptchaRegion)
 	// 阿里云验证码 2.0 设置（只有非空才更新密钥）
+	updates[SettingKeyLocalSliderCaptchaEnabled] = strconv.FormatBool(settings.LocalSliderCaptchaEnabled)
 	updates[SettingKeyAliyunCaptchaEnabled] = strconv.FormatBool(settings.AliyunCaptchaEnabled)
 	updates[SettingKeyAliyunCaptchaAccessKeyID] = settings.AliyunCaptchaAccessKeyID
 	if settings.AliyunCaptchaAccessKeySecret != "" {
@@ -863,4 +853,73 @@ func (s *SettingService) validateDefaultSubscriptionGroups(ctx context.Context, 
 	}
 
 	return nil
+}
+
+var ErrCaptchaSettingsConflict = infraerrors.BadRequest("CAPTCHA_PROVIDER_CONFLICT",
+	"Multiple captcha providers (Cloudflare Turnstile / Tencent Captcha / Aliyun Captcha / Local Slider) cannot be enabled at the same time")
+
+func CaptchaSwitchKeys() []string {
+	return []string{SettingKeyLocalSliderCaptchaEnabled, SettingKeyTurnstileEnabled, SettingKeyTencentCaptchaEnabled, SettingKeyAliyunCaptchaEnabled}
+}
+
+func HasCaptchaSwitchUpdate(updates map[string]string) bool {
+	for _, key := range CaptchaSwitchKeys() {
+		if _, ok := updates[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateCaptchaSettings merges only the switches. Omitted values must not
+// be copied back into the write set, and an uninitialized key means disabled.
+func ValidateCaptchaSettings(current, updates map[string]string) error {
+	enabled := false
+	for _, key := range CaptchaSwitchKeys() {
+		value, ok := updates[key]
+		if !ok {
+			value = current[key]
+		}
+		if value == "true" {
+			if enabled {
+				return ErrCaptchaSettingsConflict
+			}
+			enabled = true
+		}
+	}
+	return nil
+}
+
+// The database implementation serializes across nodes. In-memory repositories
+// can keep the smaller SettingRepository interface and share a process lock.
+type captchaSettingsWriter interface {
+	SetCaptchaSettings(context.Context, map[string]string) error
+}
+
+var inMemoryCaptchaMu sync.Mutex
+
+func (s *SettingService) saveSystemSettings(ctx context.Context, updates map[string]string) error {
+	if !HasCaptchaSwitchUpdate(updates) {
+		return s.settingRepo.SetMultiple(ctx, updates)
+	}
+	if writer, ok := s.settingRepo.(captchaSettingsWriter); ok {
+		return writer.SetCaptchaSettings(ctx, updates)
+	}
+	inMemoryCaptchaMu.Lock()
+	defer inMemoryCaptchaMu.Unlock()
+	var current map[string]string
+	for _, key := range CaptchaSwitchKeys() {
+		if _, ok := updates[key]; !ok {
+			var err error
+			current, err = s.settingRepo.GetMultiple(ctx, CaptchaSwitchKeys())
+			if err != nil {
+				return err
+			}
+			break
+		}
+	}
+	if err := ValidateCaptchaSettings(current, updates); err != nil {
+		return err
+	}
+	return s.settingRepo.SetMultiple(ctx, updates)
 }

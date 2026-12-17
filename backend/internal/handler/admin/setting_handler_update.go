@@ -63,6 +63,8 @@ type UpdateSettingsRequest struct {
 	TencentCaptchaCloudSecretKey string `json:"tencent_captcha_cloud_secret_key"`
 	TencentCaptchaRegion         string `json:"tencent_captcha_region"`
 
+	LocalSliderCaptchaEnabled bool `json:"local_slider_captcha_enabled"`
+
 	// 阿里云验证码 2.0 设置
 	AliyunCaptchaEnabled         bool   `json:"aliyun_captcha_enabled"`
 	AliyunCaptchaAccessKeyID     string `json:"aliyun_captcha_access_key_id"`
@@ -661,14 +663,17 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if _, sent := sentFields["aliyun_captcha_enabled"]; !sent {
 		aliyunCaptchaEnabled = previousSettings.AliyunCaptchaEnabled
 	}
+	if _, sent := sentFields["local_slider_captcha_enabled"]; !sent {
+		req.LocalSliderCaptchaEnabled = previousSettings.LocalSliderCaptchaEnabled
+	}
 	enabledCaptchaProviders := 0
-	for _, enabled := range []bool{turnstileEnabled, tencentCaptchaEnabled, aliyunCaptchaEnabled} {
+	for _, enabled := range []bool{turnstileEnabled, tencentCaptchaEnabled, aliyunCaptchaEnabled, req.LocalSliderCaptchaEnabled} {
 		if enabled {
 			enabledCaptchaProviders++
 		}
 	}
 	if enabledCaptchaProviders > 1 {
-		response.BadRequest(c, "Multiple captcha providers (Cloudflare Turnstile / Tencent Captcha / Aliyun Captcha) cannot be enabled at the same time")
+		response.ErrorFrom(c, service.ErrCaptchaSettingsConflict)
 		return
 	}
 	// 阿里云地域 normalize：未发送保留已存值，非法值一律按中国内地落库
@@ -1561,6 +1566,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		TencentCaptchaCloudSecretID:         req.TencentCaptchaCloudSecretID,
 		TencentCaptchaCloudSecretKey:        req.TencentCaptchaCloudSecretKey,
 		TencentCaptchaRegion:                req.TencentCaptchaRegion,
+		LocalSliderCaptchaEnabled:           req.LocalSliderCaptchaEnabled,
 		AliyunCaptchaEnabled:                req.AliyunCaptchaEnabled,
 		AliyunCaptchaAccessKeyID:            req.AliyunCaptchaAccessKeyID,
 		AliyunCaptchaAccessKeySecret:        req.AliyunCaptchaAccessKeySecret,
@@ -2236,6 +2242,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		TencentCaptchaCloudSecretIDConfigured:                  updatedSettings.TencentCaptchaCloudSecretIDConfigured,
 		TencentCaptchaCloudSecretKeyConfigured:                 updatedSettings.TencentCaptchaCloudSecretKeyConfigured,
 		TencentCaptchaRegion:                                   updatedSettings.TencentCaptchaRegion,
+		LocalSliderCaptchaEnabled:                              updatedSettings.LocalSliderCaptchaEnabled,
 		AliyunCaptchaEnabled:                                   updatedSettings.AliyunCaptchaEnabled,
 		AliyunCaptchaAccessKeyID:                               updatedSettings.AliyunCaptchaAccessKeyID,
 		AliyunCaptchaAccessKeySecretConfigured:                 updatedSettings.AliyunCaptchaAccessKeySecretConfigured,

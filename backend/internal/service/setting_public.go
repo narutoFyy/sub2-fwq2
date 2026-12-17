@@ -177,6 +177,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyTencentCaptchaEnabled,
 		SettingKeyTencentCaptchaAppID,
 		SettingKeyTencentCaptchaRegion,
+		SettingKeyLocalSliderCaptchaEnabled,
 		SettingKeyAliyunCaptchaEnabled,
 		SettingKeyAliyunCaptchaSceneID,
 		SettingKeyAliyunCaptchaPrefix,
@@ -323,6 +324,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		TencentCaptchaEnabled:               settings[SettingKeyTencentCaptchaEnabled] == "true",
 		TencentCaptchaAppID:                 settings[SettingKeyTencentCaptchaAppID],
 		TencentCaptchaRegion:                normalizeTencentCaptchaRegion(settings[SettingKeyTencentCaptchaRegion]),
+		LocalSliderCaptchaEnabled:           settings[SettingKeyLocalSliderCaptchaEnabled] == "true",
 		AliyunCaptchaEnabled:                settings[SettingKeyAliyunCaptchaEnabled] == "true",
 		AliyunCaptchaSceneID:                settings[SettingKeyAliyunCaptchaSceneID],
 		AliyunCaptchaPrefix:                 settings[SettingKeyAliyunCaptchaPrefix],
@@ -594,6 +596,7 @@ type PublicSettingsInjectionPayload struct {
 	TencentCaptchaEnabled               bool                     `json:"tencent_captcha_enabled"`
 	TencentCaptchaAppID                 string                   `json:"tencent_captcha_app_id"`
 	TencentCaptchaRegion                string                   `json:"tencent_captcha_region"`
+	LocalSliderCaptchaEnabled           bool                     `json:"local_slider_captcha_enabled"`
 	AliyunCaptchaEnabled                bool                     `json:"aliyun_captcha_enabled"`
 	AliyunCaptchaSceneID                string                   `json:"aliyun_captcha_scene_id"`
 	AliyunCaptchaPrefix                 string                   `json:"aliyun_captcha_prefix"`
@@ -690,6 +693,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		TencentCaptchaEnabled:               settings.TencentCaptchaEnabled,
 		TencentCaptchaAppID:                 settings.TencentCaptchaAppID,
 		TencentCaptchaRegion:                settings.TencentCaptchaRegion,
+		LocalSliderCaptchaEnabled:           settings.LocalSliderCaptchaEnabled,
 		AliyunCaptchaEnabled:                settings.AliyunCaptchaEnabled,
 		AliyunCaptchaSceneID:                settings.AliyunCaptchaSceneID,
 		AliyunCaptchaPrefix:                 settings.AliyunCaptchaPrefix,

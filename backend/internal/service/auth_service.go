@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/slidercache"
 
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
@@ -71,6 +72,7 @@ type JWTClaims struct {
 
 // AuthService 认证服务
 type AuthService struct {
+	sliderCache           *slidercache.Store
 	entClient             *dbent.Client
 	userRepo              UserRepository
 	redeemRepo            RedeemCodeRepository
@@ -90,6 +92,8 @@ type AuthService struct {
 }
 
 type CaptchaProof struct {
+	LocalSliderToken string
+	SecurityIP       string
 	// TurnstileToken 承载 Cloudflare Turnstile token；阿里云验证码复用该字段承载 captchaVerifyParam
 	TurnstileToken string
 	TencentTicket  string
@@ -417,6 +421,15 @@ func (s *AuthService) VerifyCaptchaForRegister(ctx context.Context, proof Captch
 }
 
 func (s *AuthService) VerifyCaptcha(ctx context.Context, proof CaptchaProof, remoteIP string) error {
+	return s.verifyCaptcha(ctx, proof, remoteIP, nil, false)
+}
+
+// OAuth account creation always validates the email code issued after captcha.
+func (s *AuthService) VerifyOAuthSignupCaptcha(ctx context.Context, proof CaptchaProof, remoteIP, code string) error {
+	return s.verifyCaptcha(ctx, proof, remoteIP, nil, strings.TrimSpace(code) != "")
+}
+
+func (s *AuthService) verifyCaptcha(ctx context.Context, proof CaptchaProof, remoteIP string, login *sliderLogin, oauthCode bool) error {
 	required := s.cfg != nil && s.cfg.Server.Mode == "release" && s.cfg.Turnstile.Required
 	if s.settingService == nil {
 		if required {
@@ -433,8 +446,17 @@ func (s *AuthService) VerifyCaptcha(ctx context.Context, proof CaptchaProof, rem
 	turnstileEnabled := providerConfig.TurnstileEnabled
 	tencentEnabled := providerConfig.Tencent.Enabled
 	aliyunEnabled := providerConfig.Aliyun.Enabled
-	if captchaProvidersConflict(turnstileEnabled, tencentEnabled, aliyunEnabled) {
+	if captchaProvidersConflict(turnstileEnabled, tencentEnabled, aliyunEnabled, providerConfig.LocalSliderEnabled) {
 		return ErrCaptchaProviderConflict
+	}
+	if providerConfig.LocalSliderEnabled {
+		if oauthCode {
+			return nil
+		}
+		if login != nil {
+			return s.checkSliderLogin(ctx, login, proof)
+		}
+		return s.consumeSliderToken(ctx, proof)
 	}
 	if tencentEnabled {
 		if s.tencentCaptchaService == nil {
@@ -488,7 +510,7 @@ func (s *AuthService) VerifyActionCaptchaIfEnabled(ctx context.Context, proof Ca
 	if !tencentEnabled && !aliyunEnabled {
 		return nil
 	}
-	if captchaProvidersConflict(providerConfig.TurnstileEnabled, tencentEnabled, aliyunEnabled) {
+	if captchaProvidersConflict(providerConfig.TurnstileEnabled, tencentEnabled, aliyunEnabled, providerConfig.LocalSliderEnabled) {
 		return ErrCaptchaProviderConflict
 	}
 	if aliyunEnabled {

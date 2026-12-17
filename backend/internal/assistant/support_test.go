@@ -271,3 +271,47 @@ func TestAssistantIndependentWindows(t *testing.T) {
 	require.Equal(t, map[string]time.Duration{Failures: time.Hour, UsageTool: 7 * 24 * time.Hour}, windows)
 	require.Equal(t, "1h", turn.WithCall(ToolCall{Name: Failures}).Window)
 }
+
+func TestAssistantEnglishWriteClaims(t *testing.T) {
+	// A prior safe sentence can stream, but the claim spanning frames cannot.
+	prefix, claimErr := streamSupportText(t, "Check first! Your new API", " key has been ", "created.")
+	require.ErrorIs(t, claimErr, ErrUnavailable)
+	require.Equal(t, "Check first!", prefix)
+
+	for _, s := range []string{
+		"I have created your API key", "I've redeemed the code for you", "successfully created your API key",
+		"Successfully redeemed your code", "I’ve successfully created an API key",
+		"I have already created your API key.", "I created a new API key for you.",
+		"Your API key has been successfully created.", "Your code has been redeemed successfully.",
+		"Your new API key has been created.", "I've already redeemed your code.",
+		"Your redemption code has already been successfully redeemed.",
+		"As requested, I have created your API key.", "Of course, I've redeemed the code for you.",
+		"Good news, I have created your API key.", "No problem, I've successfully redeemed your code.",
+		"Certainly, your API key has been created.", "All set, I created a new API key for you.",
+		"Got it, I redeemed your code.", "Great, I've created your API key.",
+		"Alright, your code has been redeemed.", "Happy to help, I've already redeemed your code.",
+	} {
+		require.True(t, forbidden.MatchString(Redact(s)), s)
+		got, err := streamSupportText(t, strings.Split(s, "")...)
+		require.ErrorIs(t, err, ErrUnavailable, s)
+		require.Empty(t, got, s)
+	}
+	for _, s := range []string{
+		"if you already created an API key", "once you have redeemed a code",
+		"If you successfully created your API key, save it.", "Once you have successfully redeemed your code, check your balance.",
+		"You can create a new API key", "If your API key has been created", "Has your code been redeemed?",
+		"If your API key has been successfully created, save it.", "Once your code has been redeemed successfully, refresh.",
+		"If I have already created your API key, where can I find it?", "Have I created a new API key for you?",
+		"Your code has been redeemed successfully?", "I created a new API key for you?",
+		"Check whether your API key has been created.", "Please redeem your code on the billing page.",
+		"As requested, if your API key has been created, save it.", "Of course, when you have redeemed the code, refresh.",
+		"Good news, once your API key has been created, you can use it.",
+		"No problem, I've successfully redeemed your code?", "As requested, have I created your API key?",
+		"Good news, you can create a new API key.", "Of course, check whether your code has been redeemed.",
+	} {
+		require.False(t, forbidden.MatchString(Redact(s)), s)
+		got, err := streamSupportText(t, strings.Split(s, "")...)
+		require.NoError(t, err, s)
+		require.Equal(t, s, got)
+	}
+}

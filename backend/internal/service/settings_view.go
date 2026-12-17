@@ -52,6 +52,7 @@ type SystemSettings struct {
 	TencentCaptchaCloudSecretKey           string
 	TencentCaptchaCloudSecretKeyConfigured bool
 	TencentCaptchaRegion                   string
+	LocalSliderCaptchaEnabled              bool
 	AliyunCaptchaEnabled                   bool
 	AliyunCaptchaAccessKeyID               string
 	AliyunCaptchaAccessKeySecret           string
@@ -349,6 +350,7 @@ type PublicSettings struct {
 	TencentCaptchaEnabled               bool
 	TencentCaptchaAppID                 string
 	TencentCaptchaRegion                string
+	LocalSliderCaptchaEnabled           bool
 	AliyunCaptchaEnabled                bool
 	AliyunCaptchaSceneID                string
 	AliyunCaptchaPrefix                 string

@@ -4,9 +4,15 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"testing"
+	"time"
 
+	"github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -160,4 +166,109 @@ func (s *SettingRepoSuite) TestSetMultiple_UpdateToEmpty() {
 	got, err = s.repo.GetValue(s.ctx, "clearable_key")
 	s.Require().NoError(err)
 	s.Require().Equal("", got, "value should be updated to empty string")
+}
+
+// Two independent pools must serialize before reading even an empty settings table.
+func TestCaptchaSettingsConcurrentPostgres(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	_, err := integrationDB.ExecContext(ctx, "CREATE SCHEMA captcha_test")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := integrationDB.Exec("DROP SCHEMA captcha_test CASCADE")
+		require.NoError(t, err)
+	})
+	_, err = integrationDB.ExecContext(ctx, "CREATE TABLE captcha_test.settings (LIKE public.settings INCLUDING ALL)")
+	require.NoError(t, err)
+	newClient := func() *ent.Client {
+		client, err := ent.Open("postgres", integrationDSN+"&search_path=captcha_test&default_transaction_isolation=repeatable%20read")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = client.Close() })
+		return client
+	}
+	clients := []*ent.Client{newClient(), newClient()}
+	for _, level := range []sql.IsolationLevel{sql.LevelRepeatableRead, sql.LevelSerializable} {
+		t.Run(level.String(), func(t *testing.T) {
+			// Pin both caller snapshots before either writer takes the lock.
+			keys := []string{service.SettingKeyLocalSliderCaptchaEnabled, service.SettingKeyTurnstileEnabled}
+			var txs []*ent.Tx
+			for _, client := range clients {
+				tx, err := client.BeginTx(ctx, &sql.TxOptions{Isolation: level})
+				require.NoError(t, err)
+				defer func() { _ = tx.Rollback() }()
+				_, err = NewSettingRepository(tx.Client()).GetMultiple(ctx, keys)
+				require.NoError(t, err)
+				txs = append(txs, tx)
+			}
+			type result struct{ write, commit error }
+			results := make(chan result, 2)
+			for i, tx := range txs {
+				go func() {
+					err := NewSettingRepository(tx.Client()).Set(ctx, keys[i], "true")
+					results <- result{err, tx.Commit()}
+				}()
+			}
+			for range txs {
+				got := <-results
+				assert.ErrorIs(t, got.write, ErrCaptchaTransactionIsolation)
+				assert.NoError(t, got.commit)
+			}
+			stored, err := NewSettingRepository(clients[0]).GetMultiple(ctx, keys)
+			require.NoError(t, err)
+			require.Empty(t, stored)
+		})
+	}
+	a := service.NewSettingService(NewSettingRepository(clients[0]), &config.Config{})
+	b := service.NewSettingService(NewSettingRepository(clients[1]), &config.Config{})
+	// Hold the same lock until both requests have entered the write transaction.
+	blocker := testTx(t)
+	_, err = blocker.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('settings:captcha_providers', 0))")
+	require.NoError(t, err)
+	results := make(chan error, 2)
+	go func() {
+		results <- a.UpdateSettingsOmitting(ctx, &service.SystemSettings{LocalSliderCaptchaEnabled: true, SiteName: "slider"},
+			service.OmittedSettingKeys{service.SettingKeyTurnstileEnabled: {}, service.SettingKeyTencentCaptchaEnabled: {}, service.SettingKeyAliyunCaptchaEnabled: {}})
+	}()
+	go func() {
+		results <- b.UpdateSettingsWithAuthSourceDefaultsOmitting(ctx, &service.SystemSettings{TurnstileEnabled: true, SiteName: "turnstile"},
+			&service.AuthSourceDefaultSettings{}, service.OmittedSettingKeys{service.SettingKeyLocalSliderCaptchaEnabled: {}, service.SettingKeyTencentCaptchaEnabled: {}, service.SettingKeyAliyunCaptchaEnabled: {}})
+	}()
+	require.Eventually(t, func() bool {
+		var waiting int
+		err := integrationDB.QueryRowContext(ctx, "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted").Scan(&waiting)
+		return err == nil && waiting == 2
+	}, 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, blocker.Commit())
+	first, second := <-results, <-results
+	if first != nil {
+		first, second = second, first
+	}
+	require.NoError(t, first)
+	require.ErrorIs(t, second, service.ErrCaptchaSettingsConflict)
+	stored, err := a.GetAllSettings(ctx)
+	require.NoError(t, err)
+	require.NotEqual(t, stored.LocalSliderCaptchaEnabled, stored.TurnstileEnabled)
+	if stored.LocalSliderCaptchaEnabled {
+		require.Equal(t, "slider", stored.SiteName)
+	} else {
+		require.Equal(t, "turnstile", stored.SiteName)
+	}
+}
+
+// A caller-owned transaction must retain the lock and see its own writes.
+func (s *SettingRepoSuite) TestCaptchaDirectUpdates() {
+	s.Require().NoError(s.repo.SetMultiple(s.ctx, map[string]string{
+		service.SettingKeyLocalSliderCaptchaEnabled: "true",
+		service.SettingKeyTurnstileEnabled:          "false",
+		service.SettingKeyTencentCaptchaEnabled:     "false",
+		service.SettingKeyAliyunCaptchaEnabled:      "false",
+	}))
+	s.Require().ErrorIs(s.repo.Set(s.ctx, service.SettingKeyTurnstileEnabled, "true"), service.ErrCaptchaSettingsConflict)
+	s.Require().NoError(s.repo.SetMultiple(s.ctx, map[string]string{
+		service.SettingKeyLocalSliderCaptchaEnabled: "false",
+		service.SettingKeyTurnstileEnabled:          "true",
+	}))
+	value, err := s.repo.GetValue(s.ctx, service.SettingKeyTurnstileEnabled)
+	s.Require().NoError(err)
+	s.Require().Equal("true", value)
 }

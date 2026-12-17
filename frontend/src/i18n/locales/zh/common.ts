@@ -360,6 +360,18 @@ export default {
     loginSuccess: '登录成功！欢迎回来。',
     accountCreatedSuccess: '账户创建成功！欢迎使用 {siteName}。',
     reloginRequired: '会话已过期，请重新登录。',
+    slider: {
+      start: '点击完成人机验证',
+      verified: '验证已通过',
+      title: '拖动滑块，完成拼图',
+      refresh: '换一张',
+      close: '关闭',
+      drag: '向右拖动滑块',
+      retry: '未对准，请重试',
+      unavailable: '加载失败，请点击刷新',
+      loading: '正在加载拼图…',
+      required: '请完成滑块验证后重新登录'
+    },
     turnstileExpired: '验证已过期，请重试',
     turnstileFailed: '验证失败，请重试',
     captchaVerified: '验证已完成',

@@ -170,6 +170,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		TencentCaptchaCloudSecretIDConfigured:                  settings.TencentCaptchaCloudSecretIDConfigured,
 		TencentCaptchaCloudSecretKeyConfigured:                 settings.TencentCaptchaCloudSecretKeyConfigured,
 		TencentCaptchaRegion:                                   settings.TencentCaptchaRegion,
+		LocalSliderCaptchaEnabled:                              settings.LocalSliderCaptchaEnabled,
 		AliyunCaptchaEnabled:                                   settings.AliyunCaptchaEnabled,
 		AliyunCaptchaAccessKeyID:                               settings.AliyunCaptchaAccessKeyID,
 		AliyunCaptchaAccessKeySecretConfigured:                 settings.AliyunCaptchaAccessKeySecretConfigured,

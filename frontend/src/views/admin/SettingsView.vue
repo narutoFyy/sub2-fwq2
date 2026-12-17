@@ -2038,7 +2038,7 @@
                     {{ t("admin.settings.captcha.provider") }}
                   </label>
                   <div
-                    class="grid grid-cols-3 gap-2 rounded-lg bg-gray-100 p-1 dark:bg-dark-700"
+                    class="grid grid-cols-2 gap-2 rounded-lg bg-gray-100 p-1 dark:bg-dark-700 lg:grid-cols-4"
                   >
                     <button
                       type="button"
@@ -2078,6 +2078,19 @@
                       @click="selectCaptchaProvider('aliyun')"
                     >
                       {{ t("admin.settings.captcha.providerAliyun") }}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="captcha-provider-local"
+                      class="inline-flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition"
+                      :class="
+                        captchaProviderSelection === 'local'
+                          ? 'bg-white text-primary-700 shadow-sm dark:bg-dark-800 dark:text-primary-300'
+                          : 'text-gray-600 hover:text-gray-900 dark:text-dark-300 dark:hover:text-white'
+                      "
+                      @click="selectCaptchaProvider('local')"
+                    >
+                      {{ t("admin.settings.captcha.providerLocal") }}
                     </button>
                   </div>
                 </div>
@@ -2282,6 +2295,9 @@
                   </div>
                 </div>
 
+                <p v-else-if="captchaProviderSelection === 'local'" class="text-sm text-gray-500 dark:text-gray-400">
+                  {{ t("admin.settings.captcha.localHint") }}
+                </p>
                 <!-- Aliyun Captcha 2.0 fields -->
                 <div v-else class="grid grid-cols-1 gap-6">
                   <div class="grid grid-cols-1 gap-6 sm:grid-cols-2">
@@ -9900,6 +9916,7 @@ const form = reactive<SettingsForm>({
   tencent_captcha_cloud_secret_key: "",
   tencent_captcha_cloud_secret_key_configured: false,
   tencent_captcha_region: "cn",
+  local_slider_captcha_enabled: false,
   aliyun_captcha_enabled: false,
   aliyun_captcha_access_key_id: "",
   aliyun_captcha_access_key_secret: "",
@@ -10087,15 +10104,16 @@ const form = reactive<SettingsForm>({
   allow_user_view_error_requests: false,
 });
 
-// 人机验证 UI 状态：单卡片「总开关 + 服务商单选」，落库仍是三个独立
+// 人机验证 UI 状态：单卡片「总开关 + 服务商单选」，落库仍是四个独立
 // enabled 键（与上游一致），由下面的映射保证同一时间至多一家启用。
-type CaptchaProviderSelection = "turnstile" | "tencent" | "aliyun";
+type CaptchaProviderSelection = "turnstile" | "tencent" | "aliyun" | "local";
 
 const captchaProviderSelection = ref<CaptchaProviderSelection>("turnstile");
 
 function applyCaptchaSelection(provider: CaptchaProviderSelection | null): void {
   form.turnstile_enabled = provider === "turnstile";
   form.tencent_captcha_enabled = provider === "tencent";
+  form.local_slider_captcha_enabled = provider === "local";
   form.aliyun_captcha_enabled = provider === "aliyun";
 }
 
@@ -10116,6 +10134,7 @@ const captchaMasterEnabled = computed({
   get: () =>
     form.turnstile_enabled ||
     form.tencent_captcha_enabled ||
+    form.local_slider_captcha_enabled ||
     form.aliyun_captcha_enabled,
   set: (enabled: boolean) =>
     applyCaptchaSelection(enabled ? captchaProviderSelection.value : null),
@@ -10147,6 +10166,8 @@ function syncCaptchaProviderSelection(): void {
     captchaProviderSelection.value = "tencent";
   } else if (form.aliyun_captcha_enabled) {
     captchaProviderSelection.value = "aliyun";
+  } else if (form.local_slider_captcha_enabled) {
+    captchaProviderSelection.value = "local";
   } else if (form.turnstile_enabled) {
     captchaProviderSelection.value = "turnstile";
   }
@@ -11579,6 +11600,7 @@ async function saveSettings() {
       tencent_captcha_cloud_secret_key:
         form.tencent_captcha_cloud_secret_key || undefined,
       tencent_captcha_region: form.tencent_captcha_region,
+      local_slider_captcha_enabled: form.local_slider_captcha_enabled,
       aliyun_captcha_enabled: form.aliyun_captcha_enabled,
       aliyun_captcha_access_key_id: form.aliyun_captcha_access_key_id,
       aliyun_captcha_access_key_secret:

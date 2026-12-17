@@ -52,6 +52,7 @@ type RegisterRequest struct {
 	Password              string `json:"password" binding:"required,min=6"`
 	VerifyCode            string `json:"verify_code"`
 	TurnstileToken        string `json:"turnstile_token"`
+	LocalSliderToken      string `json:"local_slider_token"`
 	TencentCaptchaTicket  string `json:"tencent_captcha_ticket"`
 	TencentCaptchaRandstr string `json:"tencent_captcha_randstr"`
 	PromoCode             string `json:"promo_code"`      // 注册优惠码
@@ -63,6 +64,7 @@ type RegisterRequest struct {
 type SendVerifyCodeRequest struct {
 	Email                 string `json:"email" binding:"required,email"`
 	TurnstileToken        string `json:"turnstile_token"`
+	LocalSliderToken      string `json:"local_slider_token"`
 	TencentCaptchaTicket  string `json:"tencent_captcha_ticket"`
 	TencentCaptchaRandstr string `json:"tencent_captcha_randstr"`
 }
@@ -78,6 +80,7 @@ type LoginRequest struct {
 	Email                 string `json:"email" binding:"required,email"`
 	Password              string `json:"password" binding:"required"`
 	TurnstileToken        string `json:"turnstile_token"`
+	LocalSliderToken      string `json:"local_slider_token"`
 	TencentCaptchaTicket  string `json:"tencent_captcha_ticket"`
 	TencentCaptchaRandstr string `json:"tencent_captcha_randstr"`
 }
@@ -186,6 +189,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	clientIP := ip.GetClientIP(c)
 	// 验证当前启用的验证码（邮箱验证码注册场景避免重复校验一次性票据）
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
+	proof.LocalSliderToken, proof.SecurityIP = req.LocalSliderToken, middleware2.SecurityClientIP(c)
 	if err := h.authService.VerifyCaptchaForRegister(c.Request.Context(), proof, clientIP, req.VerifyCode); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -219,6 +223,7 @@ func (h *AuthHandler) SendVerifyCode(c *gin.Context) {
 	}
 
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
+	proof.LocalSliderToken, proof.SecurityIP = req.LocalSliderToken, middleware2.SecurityClientIP(c)
 	if err := h.authService.VerifyCaptcha(c.Request.Context(), proof, ip.GetClientIP(c)); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -246,12 +251,8 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	}
 
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
-	if err := h.authService.VerifyCaptcha(c.Request.Context(), proof, ip.GetClientIP(c)); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	token, user, err := h.authService.Login(c.Request.Context(), req.Email, req.Password)
+	proof.LocalSliderToken, proof.SecurityIP = req.LocalSliderToken, middleware2.SecurityClientIP(c)
+	token, user, err := h.authService.LoginWithCaptcha(c.Request.Context(), req.Email, req.Password, proof, ip.GetClientIP(c))
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -592,6 +593,7 @@ func (h *AuthHandler) ValidateInvitationCode(c *gin.Context) {
 type ForgotPasswordRequest struct {
 	Email                 string `json:"email" binding:"required,email"`
 	TurnstileToken        string `json:"turnstile_token"`
+	LocalSliderToken      string `json:"local_slider_token"`
 	TencentCaptchaTicket  string `json:"tencent_captcha_ticket"`
 	TencentCaptchaRandstr string `json:"tencent_captcha_randstr"`
 }
@@ -611,6 +613,7 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 	}
 
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
+	proof.LocalSliderToken, proof.SecurityIP = req.LocalSliderToken, middleware2.SecurityClientIP(c)
 	if err := h.authService.VerifyCaptcha(c.Request.Context(), proof, ip.GetClientIP(c)); err != nil {
 		response.ErrorFrom(c, err)
 		return

@@ -261,7 +261,19 @@ func readModel(ctx context.Context, send Send, body []byte, allowed []string, mo
 }
 
 var invalidControl = regexp.MustCompile(`[\x00-\x08\x0b-\x1f]`)
-var forbidden = regexp.MustCompile(`(?i)(?:thoughtsignature|tool[_. ]?calls?|functioncall|stack trace|sk-|private key|[\x00-\x08\x0b-\x1f]|已(?:为[你您]|帮[你您]|成功|自动)(?:创建|兑换))`)
+
+// Anchor the claim to a statement so "if/once ...", instructions and
+// questions about a completed action remain valid support replies.
+const englishWriteClaim = `(?:^|[.!?。！？\n])\s*` +
+	`(?:(?:yes|done|sure|as\s+requested|of\s+course|good\s+news|no\s+problem|certainly|all\s+set|got\s+it|great|alright|happy\s+to\s+help),\s*)?(?:` +
+	`(?:I(?:\s+have|['’]ve)?\s+(?:already\s+)?(?:successfully\s+)?|successfully\s+)` +
+	`(?:created\s+(?:your|an?|the)\s+(?:new\s+)?API\s+key|redeemed\s+(?:your|the|a)\s+(?:redemption\s+)?code)|` +
+	`your\s+(?:(?:new\s+)?API\s+key\s+has\s+(?:already\s+)?been\s+(?:successfully\s+)?created|` +
+	`(?:redemption\s+)?code\s+has\s+(?:already\s+)?been\s+(?:successfully\s+)?redeemed)` +
+	`)\b[^.!?。！？\n]*(?:[.!。！\n]|$)`
+
+var forbidden = regexp.MustCompile(`(?i)(?:thoughtsignature|tool[_. ]?calls?|functioncall|stack trace|sk-|private key|[\x00-\x08\x0b-\x1f]|` +
+	englishWriteClaim + `|已(?:为[你您]|帮[你您]|成功|自动)(?:创建|兑换))`)
 
 // RunGemini keeps signed function turns on one account. Never execute a
 // partial call. The second request contains no callable tools.

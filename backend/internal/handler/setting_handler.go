@@ -64,6 +64,7 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		TencentCaptchaEnabled:               settings.TencentCaptchaEnabled,
 		TencentCaptchaAppID:                 settings.TencentCaptchaAppID,
 		TencentCaptchaRegion:                settings.TencentCaptchaRegion,
+		LocalSliderCaptchaEnabled:           settings.LocalSliderCaptchaEnabled,
 		AliyunCaptchaEnabled:                settings.AliyunCaptchaEnabled,
 		AliyunCaptchaSceneID:                settings.AliyunCaptchaSceneID,
 		AliyunCaptchaPrefix:                 settings.AliyunCaptchaPrefix,

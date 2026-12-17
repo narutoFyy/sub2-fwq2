@@ -34,6 +34,10 @@ func (h *AssistantHandler) Preview(c *gin.Context) {
 	// conversation card supplied its input ticket, also enforce that binding.
 	// Rechecking the same input card never authorizes redemption.
 	if len(c.Request.Header.Values("X-Assistant-Action")) != 0 {
+		if !validAssistantActionHeaders(c) {
+			assistantError(c, assistant.ErrInvalid)
+			return
+		}
 		if _, e := h.store.Claim(ctx, a, cfg.Revision, "redeem_input", c.GetHeader("Idempotency-Key"), c.GetHeader("X-Assistant-Action"), true); e != nil {
 			assistantError(c, e)
 			return
@@ -55,6 +59,11 @@ func (h *AssistantHandler) Preview(c *gin.Context) {
 	}{ticket, p})
 }
 
+func validAssistantActionHeaders(c *gin.Context) bool {
+	return len(c.Request.Header.Values("X-Assistant-Action")) == 1 && len(c.Request.Header.Values("Idempotency-Key")) == 1 &&
+		c.GetHeader("X-Assistant-Action") != "" && assistant.ValidID(c.GetHeader("Idempotency-Key"))
+}
+
 // Missing header is the ordinary native route. An empty, duplicated or
 // invalid header must never fall through to the unbound handler.
 func (h *AssistantHandler) confirmation(c *gin.Context, kind string) (assistant.AuthSubject, assistant.Config, bool) {
@@ -66,8 +75,7 @@ func (h *AssistantHandler) confirmation(c *gin.Context, kind string) (assistant.
 	if !ok {
 		return a, cfg, false
 	}
-	if len(c.Request.Header.Values("X-Assistant-Action")) != 1 || len(c.Request.Header.Values("Idempotency-Key")) != 1 ||
-		c.GetHeader("X-Assistant-Action") == "" || !assistant.ValidID(c.GetHeader("Idempotency-Key")) {
+	if !validAssistantActionHeaders(c) {
 		assistantError(c, assistant.ErrInvalid)
 		return a, cfg, false
 	}

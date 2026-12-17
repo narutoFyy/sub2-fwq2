@@ -273,6 +273,8 @@ export default {
         provider: 'Provider',
         providerTurnstile: 'Cloudflare Turnstile',
         providerTencent: 'Tencent Captcha',
+        providerLocal: 'Local puzzle slider',
+        localHint: 'No external keys required. Protects signup, email codes and password resets. Password login requires verification after three failures. Selecting this option disables other providers.',
         providerAliyun: 'Aliyun Captcha 2.0'
       },
       tencentCaptcha: {
@@ -283,7 +285,7 @@ export default {
         keepExisting: 'Leave empty to keep current value',
         configured: 'Configured. Leave empty to keep it.',
         required: 'Required before enabling.',
-        mutualExclusion: 'Tencent Captcha, Cloudflare Turnstile and Aliyun Captcha are mutually exclusive. Enabling one disables the others.',
+        mutualExclusion: 'Tencent Captcha, Cloudflare Turnstile, Aliyun Captcha and the local slider are mutually exclusive. Enabling one disables the others.',
         region: 'Service site',
         regionCn: 'Chinese mainland',
         regionIntl: 'International',

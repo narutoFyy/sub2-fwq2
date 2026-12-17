@@ -1,6 +1,12 @@
 <template>
+  <LocalSlider
+    v-if="localSliderEnabled"
+    ref="sliderRef"
+    @verify="(token) => emit('verify', token, '')"
+    @expire="emit('expire')"
+  />
   <TurnstileWidget
-    v-if="turnstileEnabled && turnstileSiteKey"
+    v-else-if="turnstileEnabled && turnstileSiteKey"
     ref="turnstileRef"
     :site-key="turnstileSiteKey"
     @verify="(token) => emit('verify', token, '')"
@@ -27,6 +33,7 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
+import LocalSlider from './LocalSlider.vue'
 import TurnstileWidget from '@/components/TurnstileWidget.vue'
 import TencentCaptchaGate from '@/components/TencentCaptchaGate.vue'
 import AliyunCaptchaWidget from '@/components/AliyunCaptchaWidget.vue'
@@ -39,6 +46,7 @@ export interface ActionCaptchaResult {
 }
 
 const props = defineProps<{
+  localSliderEnabled?: boolean
   siteKey?: string
   turnstileEnabled: boolean
   turnstileSiteKey: string
@@ -57,11 +65,13 @@ const emit = defineEmits<{
   error: []
 }>()
 
+const sliderRef = ref<InstanceType<typeof LocalSlider> | null>(null)
 const turnstileRef = ref<InstanceType<typeof TurnstileWidget> | null>(null)
 const tencentRef = ref<InstanceType<typeof TencentCaptchaGate> | null>(null)
 const aliyunRef = ref<InstanceType<typeof AliyunCaptchaWidget> | null>(null)
 
 function reset(): void {
+  sliderRef.value?.reset()
   turnstileRef.value?.reset()
   tencentRef.value?.reset()
   aliyunRef.value?.reset()

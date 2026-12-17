@@ -907,3 +907,45 @@ func TestSettingService_StalePasskeyTrueWithoutConfigReportsDisabled(t *testing.
 	require.NoError(t, err)
 	require.False(t, settings.PasskeyEnabled)
 }
+
+func TestCaptchaConcurrentPartialSettings(t *testing.T) {
+	ctx := t.Context()
+	repo := newMockSettingRepo()
+	a, b := NewSettingService(repo, &config.Config{}), NewSettingService(repo, &config.Config{})
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	go func() {
+		<-start
+		results <- a.UpdateSettingsOmitting(ctx, &SystemSettings{LocalSliderCaptchaEnabled: true},
+			OmittedSettingKeys{SettingKeyTurnstileEnabled: {}, SettingKeyTencentCaptchaEnabled: {}, SettingKeyAliyunCaptchaEnabled: {}})
+	}()
+	go func() {
+		<-start
+		results <- b.UpdateSettingsWithAuthSourceDefaultsOmitting(ctx, &SystemSettings{TurnstileEnabled: true},
+			&AuthSourceDefaultSettings{}, OmittedSettingKeys{SettingKeyLocalSliderCaptchaEnabled: {}, SettingKeyTencentCaptchaEnabled: {}, SettingKeyAliyunCaptchaEnabled: {}})
+	}()
+	close(start)
+	first, second := <-results, <-results
+	if first != nil {
+		first, second = second, first
+	}
+	require.NoError(t, first)
+	require.ErrorIs(t, second, ErrCaptchaSettingsConflict)
+	status, body := infraerrors.ToHTTP(second)
+	require.Equal(t, 400, status)
+	require.Equal(t, "CAPTCHA_PROVIDER_CONFLICT", body.Reason)
+	current, err := repo.GetMultiple(ctx, CaptchaSwitchKeys())
+	require.NoError(t, err)
+	require.Len(t, current, 1)
+	require.NotEqual(t, current[SettingKeyLocalSliderCaptchaEnabled] == "true", current[SettingKeyTurnstileEnabled] == "true")
+
+	both := &SystemSettings{TencentCaptchaEnabled: true, AliyunCaptchaEnabled: true}
+	require.ErrorIs(t, a.UpdateSettings(ctx, both), ErrCaptchaSettingsConflict)
+	require.ErrorIs(t, b.UpdateSettingsWithAuthSourceDefaults(ctx, both, nil), ErrCaptchaSettingsConflict)
+	require.NoError(t, b.UpdateSettings(ctx, &SystemSettings{TencentCaptchaEnabled: true}))
+	current, err = repo.GetMultiple(ctx, CaptchaSwitchKeys())
+	require.NoError(t, err)
+	require.Equal(t, "true", current[SettingKeyTencentCaptchaEnabled])
+	require.Equal(t, "false", current[SettingKeyTurnstileEnabled])
+	require.Equal(t, "false", current[SettingKeyLocalSliderCaptchaEnabled])
+}

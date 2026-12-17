@@ -25,6 +25,8 @@ func RegisterAuthRoutes(
 	// 创建速率限制器
 	rateLimiter := middleware.NewRateLimiter(redisClient)
 
+	v1.POST("/captcha/slider/challenge", h.Auth.SliderChallenge)
+	v1.POST("/captcha/slider/verify", h.Auth.SliderVerify)
 	// 公开接口
 	auth := v1.Group("/auth")
 	auth.Use(servermiddleware.BackendModeAuthGuard(settingService))

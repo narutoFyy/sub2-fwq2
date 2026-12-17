@@ -98,6 +98,7 @@ func TestUpdateSettingsRejectsTwoCaptchaProviders(t *testing.T) {
 
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Contains(t, rec.Body.String(), "cannot be enabled at the same time")
+	require.Contains(t, rec.Body.String(), `"reason":"CAPTCHA_PROVIDER_CONFLICT"`)
 }
 
 func TestUpdateSettingsRequiresFourTencentCaptchaCredentialsWhenEnabled(t *testing.T) {
@@ -202,4 +203,19 @@ func TestUpdateSettingsSubscriptionEnabledIsWritableAndKeptWhenOmitted(t *testin
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "false", repo.values[service.SettingKeySubscriptionEnabled],
 		"a payload without subscription_enabled must not flip the stored value back to true")
+}
+
+func TestLocalSliderPartialUpdate(t *testing.T) {
+	h, _ := newStepUpSwitchTestHandler(t, map[string]string{})
+	for _, body := range []map[string]any{{"local_slider_captcha_enabled": true}, {"site_name": "Slider"}} {
+		rec := doUpdateSettings(t, h, body, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), `"local_slider_captcha_enabled":true`)
+	}
+	for _, other := range []string{"turnstile_enabled", "aliyun_captcha_enabled", "tencent_captcha_enabled"} {
+		rec := doUpdateSettings(t, h, map[string]any{other: true}, nil)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Contains(t, rec.Body.String(), "cannot be enabled at the same time")
+		require.Contains(t, rec.Body.String(), `"reason":"CAPTCHA_PROVIDER_CONFLICT"`)
+	}
 }

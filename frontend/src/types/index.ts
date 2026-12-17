@@ -118,6 +118,7 @@ export interface LoginRequest {
   email: string
   password: string
   turnstile_token?: string
+  local_slider_token?: string
   tencent_captcha_ticket?: string
   tencent_captcha_randstr?: string
 }
@@ -138,6 +139,7 @@ export interface RegisterRequest {
   password: string
   verify_code?: string
   turnstile_token?: string
+  local_slider_token?: string
   tencent_captcha_ticket?: string
   tencent_captcha_randstr?: string
   promo_code?: string
@@ -243,6 +245,7 @@ export interface LaunchCampaignDetail {
 export interface SendVerifyCodeRequest {
   email: string
   turnstile_token?: string
+  local_slider_token?: string
   tencent_captcha_ticket?: string
   tencent_captcha_randstr?: string
   pending_auth_token?: string
@@ -298,6 +301,7 @@ export interface PublicSettings {
   tencent_captcha_region?: string
   passkey_enabled?: boolean
   turnstile_site_key: string
+  local_slider_captcha_enabled?: boolean
   aliyun_captcha_enabled?: boolean
   aliyun_captcha_scene_id?: string
   aliyun_captcha_prefix?: string

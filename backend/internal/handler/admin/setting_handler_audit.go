@@ -129,6 +129,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.TencentCaptchaRegion != after.TencentCaptchaRegion {
 		changed = append(changed, "tencent_captcha_region")
 	}
+	if before.LocalSliderCaptchaEnabled != after.LocalSliderCaptchaEnabled {
+		changed = append(changed, "local_slider_captcha_enabled")
+	}
 	if before.AliyunCaptchaEnabled != after.AliyunCaptchaEnabled {
 		changed = append(changed, "aliyun_captcha_enabled")
 	}

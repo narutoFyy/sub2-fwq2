@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	"github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/setting"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -71,15 +73,7 @@ func (r *settingRepository) GetValue(ctx context.Context, key string) (string, e
 }
 
 func (r *settingRepository) Set(ctx context.Context, key, value string) error {
-	now := time.Now()
-	return r.client.Setting.
-		Create().
-		SetKey(key).
-		SetValue(value).
-		SetUpdatedAt(now).
-		OnConflictColumns(setting.FieldKey).
-		UpdateNewValues().
-		Exec(ctx)
+	return r.SetMultiple(ctx, map[string]string{key: value})
 }
 
 // ReplaceExistingAdminAPIKey 原子轮换仍存在的旧版管理员密钥。
@@ -117,6 +111,69 @@ func (r *settingRepository) SetMultiple(ctx context.Context, settings map[string
 		return nil
 	}
 
+	if service.HasCaptchaSwitchUpdate(settings) {
+		return r.SetCaptchaSettings(ctx, settings)
+	}
+	return r.upsert(ctx, settings)
+}
+
+var ErrCaptchaTransactionIsolation = errors.New("captcha settings require a READ COMMITTED transaction")
+
+// SetCaptchaSettings serializes even the first write, when there are no rows
+// to lock. Read in a separate statement after acquiring the transaction lock
+// so PostgreSQL READ COMMITTED sees the preceding writer's committed values.
+func (r *settingRepository) SetCaptchaSettings(ctx context.Context, settings map[string]string) error {
+	tx, err := r.client.Tx(ctx)
+	if err != nil && !errors.Is(err, ent.ErrTxStarted) {
+		return err
+	}
+	locked := r
+	if tx != nil {
+		defer func() { _ = tx.Rollback() }()
+		locked = &settingRepository{client: tx.Client()}
+	}
+	if locked.client.Driver().Dialect() == dialect.Postgres {
+		if tx != nil {
+			// A repeatable-read default would pin a snapshot before the wait.
+			if _, err := locked.client.ExecContext(ctx, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"); err != nil {
+				return err
+			}
+		} else {
+			// Never change the caller's isolation or rely on a pre-lock snapshot.
+			rows, err := locked.client.QueryContext(ctx, "SHOW transaction_isolation")
+			if err != nil {
+				return err
+			}
+			isolation, err := entsql.ScanString(rows)
+			_ = rows.Close()
+			if err != nil {
+				return err
+			}
+			if isolation != "read committed" {
+				return ErrCaptchaTransactionIsolation
+			}
+		}
+		if _, err := locked.client.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('settings:captcha_providers', 0))"); err != nil {
+			return err
+		}
+	}
+	current, err := locked.GetMultiple(ctx, service.CaptchaSwitchKeys())
+	if err != nil {
+		return err
+	}
+	if err := service.ValidateCaptchaSettings(current, settings); err != nil {
+		return err
+	}
+	if err := locked.upsert(ctx, settings); err != nil {
+		return err
+	}
+	if tx != nil {
+		return tx.Commit()
+	}
+	return nil
+}
+
+func (r *settingRepository) upsert(ctx context.Context, settings map[string]string) error {
 	now := time.Now()
 	builders := make([]*ent.SettingCreate, 0, len(settings))
 	for key, value := range settings {

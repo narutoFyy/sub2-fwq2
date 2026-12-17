@@ -2,8 +2,9 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import LoginView from '@/views/auth/LoginView.vue'
 
-const { getPublicSettingsMock, pushMock } = vi.hoisted(() => ({
+const { getPublicSettingsMock, loginMock, pushMock } = vi.hoisted(() => ({
   getPublicSettingsMock: vi.fn(),
+  loginMock: vi.fn(),
   pushMock: vi.fn()
 }))
 
@@ -50,7 +51,7 @@ vi.mock('vue-i18n', () => ({
 
 vi.mock('@/stores', () => ({
   useAuthStore: () => ({
-    login: vi.fn(),
+    login: loginMock,
     loginWithPasskey: vi.fn(),
     login2FA: vi.fn()
   }),
@@ -95,6 +96,19 @@ describe('LoginView registration entry', () => {
     getPublicSettingsMock.mockReset()
     pushMock.mockReset()
     getPublicSettingsMock.mockResolvedValue(publicSettings)
+  })
+
+  it('only mounts the local slider when the server requires it', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce({ ...publicSettings, local_slider_captcha_enabled: true })
+    loginMock.mockRejectedValueOnce({ reason: 'CAPTCHA_REQUIRED' })
+    const wrapper = mountLogin()
+    await flushPromises()
+    expect(wrapper.find('turnstile-widget-stub').exists()).toBe(false)
+    await wrapper.get('#email').setValue('slider@example.com')
+    await wrapper.get('#password').setValue('password')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.get('turnstile-widget-stub').attributes('localsliderenabled')).toBe('true')
   })
 
   it('shows the registration entry when registration is enabled', async () => {

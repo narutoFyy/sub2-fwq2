@@ -174,3 +174,24 @@ func TestAssistantWriteErrors(t *testing.T) {
 		require.Contains(t, w.Body.String(), tc.want)
 	}
 }
+
+func TestAssistantActionHeaders(t *testing.T) {
+	const id = "f1ecd274-a567-4315-a112-f9cbdc82f764"
+	for _, tc := range []struct {
+		actions, ids []string
+		valid        bool
+	}{
+		{[]string{"ticket"}, []string{id}, true},
+		{[]string{"ticket", "ticket"}, []string{id}, false},
+		{[]string{"ticket"}, []string{id, id}, false},
+		{[]string{"ticket"}, nil, false},
+		{[]string{"ticket"}, []string{"invalid"}, false},
+		{[]string{""}, []string{id}, false},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("POST", "/", nil)
+		c.Request.Header["X-Assistant-Action"] = tc.actions
+		c.Request.Header["Idempotency-Key"] = tc.ids
+		require.Equal(t, tc.valid, validAssistantActionHeaders(c))
+	}
+}

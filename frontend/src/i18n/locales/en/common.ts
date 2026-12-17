@@ -361,6 +361,18 @@ export default {
     loginSuccess: 'Login successful! Welcome back.',
     accountCreatedSuccess: 'Account created successfully! Welcome to {siteName}.',
     reloginRequired: 'Session expired. Please log in again.',
+    slider: {
+      start: 'Click to verify',
+      verified: 'Verified',
+      title: 'Complete the puzzle',
+      refresh: 'Refresh puzzle',
+      close: 'Close',
+      drag: 'Slide right to fit the piece',
+      retry: 'Try again',
+      unavailable: 'Could not load. Tap refresh.',
+      loading: 'Loading puzzle…',
+      required: 'Complete the slider and sign in again.'
+    },
     turnstileExpired: 'Verification expired, please try again',
     turnstileFailed: 'Verification failed, please try again',
     captchaVerified: 'Verification completed',
