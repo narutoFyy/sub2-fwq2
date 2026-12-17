@@ -143,6 +143,9 @@ func RegisterAdminRoutes(
 		// 邀请返利（专属用户管理）
 		registerAffiliateRoutes(admin, h)
 
+		// 抽卡管理
+		registerGachaRoutes(admin, h)
+
 		// 操作审计日志
 		registerAuditLogRoutes(admin, h, stepUpAuth)
 	}
@@ -858,6 +861,26 @@ func registerChannelMonitorRoutes(admin *gin.RouterGroup, h *handler.Handlers, s
 		templates.DELETE("/:id", h.Admin.ChannelMonitorTemplate.Delete)
 		templates.GET("/:id/monitors", h.Admin.ChannelMonitorTemplate.AssociatedMonitors)
 		templates.POST("/:id/apply", h.Admin.ChannelMonitorTemplate.Apply)
+	}
+}
+
+// registerGachaRoutes 注册每日抽卡的管理端路由
+func registerGachaRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	gacha := admin.Group("/gacha")
+	{
+		gacha.GET("/overview", h.Admin.Gacha.Overview)
+		gacha.GET("/config", h.Admin.Gacha.GetConfig)
+		gacha.PUT("/config", h.Admin.Gacha.UpdateConfig)
+		gacha.GET("/grants", h.Admin.Gacha.ListGrants)
+		gacha.POST("/grants", h.Admin.Gacha.GrantTickets)
+		gacha.POST("/grants/:id/revoke", h.Admin.Gacha.RevokeGrant)
+		gacha.GET("/draws", h.Admin.Gacha.ListDraws)
+		gacha.GET("/ur-vouchers", h.Admin.Gacha.ListURVouchers)
+		gacha.POST("/ur-vouchers/:id/deliver", h.Admin.Gacha.DeliverURVoucher)
+		gacha.POST("/ur-vouchers/:id/revoke", h.Admin.Gacha.RevokeURVoucher)
+		gacha.POST("/ur-vouchers/:id/recover", h.Admin.Gacha.RecoverURVoucher)
+		gacha.GET("/launch-candidates", h.Admin.Gacha.LaunchCandidates)
+		gacha.POST("/launch-grants", h.Admin.Gacha.GrantLaunch)
 	}
 }
 

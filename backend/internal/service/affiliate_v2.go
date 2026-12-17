@@ -272,6 +272,18 @@ func (s *AffiliateService) postBindInviterV2(ctx context.Context, inviteeID, inv
 	if outcome.CircuitBreakerTriggered {
 		go s.notifyTrialCircuitBreakerFeishu(outcome.TodayGrantedCount)
 	}
+	if s.gachaService != nil && gachaInviteTicketAllowed(outcome) {
+		s.gachaService.OnInviteeBound(ctx, inviteeID, inviterID)
+	}
+}
+
+// gachaInviteTicketAllowed 好友注册送抽卡券沿用体验金的风控：非主流邮箱、同 IP 超限、邀请人被暂停都不送。
+// 只因每日全局熔断没发体验金的，抽卡券照送，避免邀请高峰时邀请人白邀。
+func gachaInviteTicketAllowed(outcome *AffiliateTrialGrantOutcome) bool {
+	if outcome == nil {
+		return false
+	}
+	return outcome.Granted || outcome.SkipReason == "daily_circuit_breaker"
 }
 
 // postPaidRechargeV2 在被邀请人完成实付充值时执行：
@@ -294,6 +306,13 @@ func (s *AffiliateService) postPaidRechargeV2(ctx context.Context, inviteeID int
 	}
 	if outcome.InviterID > 0 && (outcome.Step1Granted > 0 || outcome.Step2Granted > 0 || outcome.TierBonusGranted > 0) {
 		s.invalidateAffiliateCaches(ctx, outcome.InviterID)
+	}
+	if outcome.InviterID > 0 && s.gachaService != nil {
+		// 支付回调里这一步跑在返利事务中：等事务提交、累计实付落库后再发券，发券失败也不影响充值。
+		inviterID := outcome.InviterID
+		AfterAccountCommit(ctx, func(commitCtx context.Context) {
+			s.gachaService.OnInviteePaid(commitCtx, inviteeID, inviterID)
+		})
 	}
 	return nil
 }

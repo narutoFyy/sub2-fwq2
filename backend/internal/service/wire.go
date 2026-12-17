@@ -99,6 +99,33 @@ func ProvideAuthService(
 	return svc
 }
 
+// ProvideGachaService 创建每日抽卡服务，并把发券/回收钩子注入卡密兑换、后台加款、邀请绑定和支付退款。
+func ProvideGachaService(
+	repo GachaRepository,
+	settingService *SettingService,
+	billingCacheService *BillingCacheService,
+	authCacheInvalidator APIKeyAuthCacheInvalidator,
+	redeemService *RedeemService,
+	adminService AdminService,
+	affiliateService *AffiliateService,
+	paymentService *PaymentService,
+) *GachaService {
+	svc := NewGachaService(repo, settingService, billingCacheService, authCacheInvalidator)
+	if redeemService != nil {
+		redeemService.SetGachaService(svc)
+	}
+	if setter, ok := adminService.(interface{ SetGachaService(*GachaService) }); ok {
+		setter.SetGachaService(svc)
+	}
+	if affiliateService != nil {
+		affiliateService.SetGachaService(svc)
+	}
+	if paymentService != nil {
+		paymentService.SetGachaService(svc)
+	}
+	return svc
+}
+
 // ProvideOAuthRefreshAPI creates OAuthRefreshAPI with the default lock TTL.
 func ProvideOAuthRefreshAPI(accountRepo AccountRepository, tokenCache GeminiTokenCache) *OAuthRefreshAPI {
 	return NewOAuthRefreshAPI(accountRepo, tokenCache)
@@ -1000,6 +1027,7 @@ var ProviderSet = wire.NewSet(
 	NewModelPlazaService,
 	NewContentModerationService,
 	NewAffiliateService,
+	ProvideGachaService,
 	ProvidePaymentConfigService,
 	ProvidePaymentService,
 	ProvidePaymentOrderExpiryService,

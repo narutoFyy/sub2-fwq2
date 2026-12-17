@@ -85,6 +85,9 @@
           </button>
         </div>
 
+        <!-- 抽卡加码：邀请好友送抽卡券（抽卡活动开着才显示） -->
+        <GachaPromo variant="affiliate" />
+
         <!-- 顶部 4 项核心指标 -->
         <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div class="card p-5">
@@ -520,6 +523,7 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import Icon from '@/components/icons/Icon.vue'
 import AffiliatePosterDialog from '@/features/affiliate/AffiliatePosterDialog.vue'
+import GachaPromo from '@/features/gacha/promo/GachaPromo.vue'
 import {
   buildInviteLink,
   buildRemindConsumeCopy,

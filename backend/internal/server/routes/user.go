@@ -146,6 +146,18 @@ func RegisterUserRoutes(
 			redeem.GET("/history", h.Redeem.GetHistory)
 		}
 
+		// 每日抽卡
+		gacha := authenticated.Group("/gacha")
+		{
+			gacha.GET("/status", h.Gacha.Status)
+			gacha.POST("/draw", h.Gacha.Draw)
+			gacha.GET("/history", h.Gacha.History)
+			gacha.GET("/collection", h.Gacha.Collection)
+			gacha.GET("/tickets", h.Gacha.Tickets)
+			gacha.GET("/invites", h.Gacha.Invites)
+			gacha.POST("/intro/dismiss", h.Gacha.DismissIntro)
+		}
+
 		// 用户订阅
 		subscriptions := authenticated.Group("/subscriptions")
 		{

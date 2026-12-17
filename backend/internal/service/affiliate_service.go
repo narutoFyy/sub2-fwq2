@@ -342,6 +342,7 @@ type AffiliateUserOverview struct {
 }
 
 type AffiliateService struct {
+	gachaService         *GachaService
 	repo                 AffiliateRepository
 	settingService       *SettingService
 	authCacheInvalidator APIKeyAuthCacheInvalidator

@@ -9,6 +9,7 @@ import channelMonitorV2 from './channelMonitorV2'
 import batchImage from './batchImage'
 import chat from './chat'
 import misc from './misc'
+import gacha from './gacha'
 
 export default {
   tutorials: { title: '接入教程' },
@@ -21,4 +22,5 @@ export default {
   ...batchImage,
   ...chat,
   ...misc,
+  ...gacha,
 }

@@ -1,0 +1,89 @@
+/* 稀有度小标签：只用字色和细边区分，不做底色块 */
+.rarity {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid currentColor;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.rarity--N {
+  color: #a3a8b0;
+}
+
+.rarity--R {
+  color: #6eb2f5;
+}
+
+.rarity--SR {
+  color: #b48cf5;
+}
+
+.rarity--SSR {
+  color: #e8b75a;
+}
+
+.rarity--UR {
+  color: #f3e2b8;
+  border-color: #c9a45c;
+}
+
+/* 抽卡页里的按钮：深色牌桌上用，浅色主按钮 + 描边次按钮 */
+.g-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 0 20px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #ece7dd;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    transform 0.15s ease,
+    opacity 0.15s ease;
+}
+
+.g-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.g-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.g-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.g-btn--primary {
+  border-color: transparent;
+  background: #ece3cf;
+  color: #17140f;
+}
+
+.g-btn--primary:hover:not(:disabled) {
+  background: #f6eedc;
+  border-color: transparent;
+}
+
+.g-btn__sub {
+  font-size: 12px;
+  font-weight: 400;
+  opacity: 0.62;
+  font-variant-numeric: tabular-nums;
+}

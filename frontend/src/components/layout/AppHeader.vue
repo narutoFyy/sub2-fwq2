@@ -1,5 +1,6 @@
 <template>
-  <header class="glass sticky top-0 z-30 border-b border-gray-900/[0.05] dark:border-white/[0.06]">
+  <header class="sticky top-0 z-30 border-b bg-gray-50/[0.96] dark:bg-dark-950/[0.96] border-gray-900/[0.05] dark:border-white/[0.06]">
+    <!-- 顶栏不用 backdrop-filter：Chromium 里毛玻璃盖在 WebGL 画布、动画层上滚动时会漏画一帧，顶栏闪没 -->
     <div class="flex h-16 items-center justify-between gap-2 px-2 sm:px-4 md:px-6">
       <!-- Left: Mobile Menu Toggle + Page Title -->
       <div class="flex shrink-0 items-center gap-2 sm:gap-4">
@@ -25,6 +26,9 @@
       <div class="flex min-w-0 items-center gap-1 sm:gap-3">
         <!-- Announcement Bell -->
         <AnnouncementBell v-if="user" />
+
+        <!-- 每日抽卡入口（活动关闭时不显示） -->
+        <GachaHeaderEntry v-if="user" />
 
         <!-- Docs Link -->
         <a
@@ -287,6 +291,7 @@ import LocaleToggle from '@/components/brand/LocaleToggle.vue'
 import ThemeToggleIcon from '@/components/common/ThemeToggleIcon.vue'
 import SubscriptionProgressMini from '@/components/common/SubscriptionProgressMini.vue'
 import AnnouncementBell from '@/components/common/AnnouncementBell.vue'
+import GachaHeaderEntry from '@/features/gacha/components/GachaHeaderEntry.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { sanitizeUrl } from '@/utils/url'
 import { FeatureFlags, isFeatureFlagEnabled, resolveFeatureFlag } from '@/utils/featureFlags'

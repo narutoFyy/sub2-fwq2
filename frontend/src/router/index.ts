@@ -192,6 +192,23 @@ const routes: RouteRecordRaw[] = [
       titleKey: 'nav.modelPlaza'
     }
   },
+  // 开发环境专用：调抽卡卡面效果，生产构建里不存在
+  ...(import.meta.env.DEV
+    ? [
+        {
+          path: '/dev/gacha-card',
+          name: 'DevGachaCard',
+          component: () => import('@/views/dev/GachaCardLab.vue'),
+          meta: { requiresAuth: false, title: 'Gacha card lab' }
+        } satisfies RouteRecordRaw,
+        {
+          path: '/dev/gacha',
+          name: 'DevGachaPage',
+          component: () => import('@/views/dev/GachaPageLab.vue'),
+          meta: { requiresAuth: false, title: 'Gacha page lab' }
+        } satisfies RouteRecordRaw
+      ]
+    : []),
   {
     path: '/model-plaza',
     name: 'ModelPlaza',
@@ -298,6 +315,18 @@ const routes: RouteRecordRaw[] = [
       title: 'Redeem Code',
       titleKey: 'redeem.title',
       descriptionKey: 'redeem.description'
+    }
+  },
+  {
+    path: '/gacha',
+    name: 'Gacha',
+    component: () => import('@/views/user/GachaView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Daily Draw',
+      titleKey: 'gacha.title',
+      descriptionKey: 'gacha.description'
     }
   },
   {
@@ -684,6 +713,18 @@ const routes: RouteRecordRaw[] = [
       title: 'Promo Code Management',
       titleKey: 'admin.promo.title',
       descriptionKey: 'admin.promo.description'
+    }
+  },
+  {
+    path: '/admin/gacha',
+    name: 'AdminGacha',
+    component: () => import('@/views/admin/GachaAdminView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Card Draw Management',
+      titleKey: 'gachaAdmin.title',
+      descriptionKey: 'gachaAdmin.description'
     }
   },
   {

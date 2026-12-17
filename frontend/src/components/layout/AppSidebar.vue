@@ -634,6 +634,22 @@ const TicketIcon = {
     )
 }
 
+const CardStackIcon = {
+  render: () =>
+    h(
+      'svg',
+      { fill: 'none', viewBox: '0 0 24 24', stroke: 'currentColor', 'stroke-width': '1.5' },
+      [
+        h('rect', { x: '7.5', y: '3.75', width: '12', height: '15', rx: '1.75', 'stroke-linejoin': 'round' }),
+        h('path', {
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+          d: 'M4.5 7.5v10.75c0 1.105.895 2 2 2h9M13.5 8.25l1.5 3-1.5 3-1.5-3 1.5-3z'
+        })
+      ]
+    )
+}
+
 const CogIcon = {
   render: () =>
     h(
@@ -927,6 +943,7 @@ const adminNavItems = computed((): NavItem[] => {
     },
     { path: '/admin/redeem', label: t('nav.redeemCodes'), icon: TicketIcon, hideInSimpleMode: true },
     { path: '/admin/promo-codes', label: t('nav.promoCodes'), icon: GiftIcon, hideInSimpleMode: true },
+    { path: '/admin/gacha', label: t('gachaAdmin.nav'), icon: CardStackIcon, hideInSimpleMode: true },
     {
       path: '/admin/affiliates',
       label: t('nav.affiliateManagement'),

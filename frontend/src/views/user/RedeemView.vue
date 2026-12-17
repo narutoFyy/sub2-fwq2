@@ -65,6 +65,7 @@
               <p class="input-hint">
                 {{ t('redeem.redeemCodeHint') }}
               </p>
+              <GachaPromo variant="recharge" class="mt-2" />
             </div>
 
             <button
@@ -423,6 +424,7 @@ import { redeemAPI, authAPI, type RedeemHistoryItem } from '@/api'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import AffiliatePosterDialog from '@/features/affiliate/AffiliatePosterDialog.vue'
+import GachaPromo from '@/features/gacha/promo/GachaPromo.vue'
 import { buildShareCopy, copyTextToClipboard, formatRebateRate, formatYuan, isZhLocale } from '@/features/affiliate/helpers'
 import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
 import { formatDateTime } from '@/utils/format'

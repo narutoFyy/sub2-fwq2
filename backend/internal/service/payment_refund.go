@@ -536,6 +536,9 @@ func (s *PaymentService) finalizePendingRefundSuccess(ctx context.Context, p *Re
 	if !p.deductionHeld && p.DeductionType == payment.DeductionTypeBalance && p.BalanceToDeduct > 0 {
 		s.invalidateRefundBalanceCache(ctx, p.Order.UserID)
 	}
+	if s.gachaService != nil {
+		s.gachaService.AfterClawbacks(ctx, p.OrderID, p.gachaClawbacks)
+	}
 	return result, nil
 }
 
@@ -880,6 +883,15 @@ func (s *PaymentService) clawbackAffiliateRewardsOnRefund(ctx context.Context, p
 func (s *PaymentService) markRefundOkTx(ctx context.Context, client *dbent.Client, p *RefundPlan) (*RefundResult, error) {
 	if err := s.clawbackAffiliateRewardsOnRefund(ctx, p); err != nil {
 		return nil, err
+	}
+	// 和返利收回放在同一个事务里：作废这笔充值送的抽卡券、收回用它们抽到的奖励，
+	// 好友累计实付跌破门槛时邀请人的好友充值券也一起作废。失败整笔退款回滚，重试时再收。
+	if s.gachaService != nil && p.Order != nil {
+		results, err := s.gachaService.ClawbackOnPaymentRefund(ctx, p.Order.RechargeCode, p.OrderID, p.Order.UserID)
+		if err != nil {
+			return nil, err
+		}
+		p.gachaClawbacks = results
 	}
 	fs := OrderStatusRefunded
 	if p.RefundAmount < p.Order.Amount {

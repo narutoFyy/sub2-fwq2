@@ -596,6 +596,10 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 
 		if err := s.redeemCodeRepo.Create(ctx, adjustmentRecord); err != nil {
 			logger.LegacyPrintf("service.admin", "failed to create balance adjustment redeem code: %v", err)
+		} else if operation == "add" && balanceDiff > 0 && s.gachaService != nil {
+			if operatorID, ok := gachaAdminTopUpFromContext(ctx); ok {
+				s.gachaService.OnAdminTopUp(ctx, userID, adjustmentRecord.ID, balanceDiff, operatorID)
+			}
 		}
 	}
 

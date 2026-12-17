@@ -45,6 +45,7 @@ func ProvideAdminHandlers(
 	promptAuditHandler *securityaudit.PromptAdminHandler,
 	paymentHandler *admin.PaymentHandler,
 	affiliateHandler *admin.AffiliateHandler,
+	gachaAdminHandler *admin.GachaHandler,
 	complianceHandler *admin.ComplianceHandler,
 	auditLogHandler *admin.AuditLogHandler,
 	modelRadarHandler *admin.ModelRadarHandler,
@@ -97,6 +98,7 @@ func ProvideAdminHandlers(
 		PromptAudit:            promptAuditHandler,
 		Payment:                paymentHandler,
 		Affiliate:              affiliateHandler,
+		Gacha:                  gachaAdminHandler,
 		Compliance:             complianceHandler,
 		AuditLog:               auditLogHandler,
 		ModelRadar:             modelRadarHandler,
@@ -211,6 +213,7 @@ func ProvideHandlers(
 	assistantHandler *AssistantHandler,
 	asyncImageHandler *AsyncImageHandler,
 	batchImageHandler *BatchImageHandler,
+	gachaHandler *GachaHandler,
 	_ *service.IdempotencyCoordinator,
 	_ *service.IdempotencyCleanupService,
 	_ *service.OpenAIQuotaAutoResetService,
@@ -239,6 +242,7 @@ func ProvideHandlers(
 		ModelPlaza:       modelPlazaHandler,
 		AsyncImage:       asyncImageHandler,
 		BatchImage:       batchImageHandler,
+		Gacha:            gachaHandler,
 	}
 }
 
@@ -252,6 +256,7 @@ var ProviderSet = wire.NewSet(
 	NewAPIKeyHandler,
 	NewUsageHandler,
 	NewRedeemHandler,
+	NewGachaHandler,
 	NewSubscriptionHandler,
 	NewAnnouncementHandler,
 	NewChannelMonitorUserHandler,
@@ -302,6 +307,7 @@ var ProviderSet = wire.NewSet(
 	admin.NewContentModerationHandler,
 	admin.NewPaymentHandler,
 	admin.NewAffiliateHandler,
+	admin.NewGachaHandler,
 	admin.NewComplianceHandler,
 	admin.NewAuditLogHandler,
 	admin.NewOAuthAccountMonitorHandler,

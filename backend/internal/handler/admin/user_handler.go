@@ -96,6 +96,8 @@ type UpdateBalanceRequest struct {
 	Balance   float64 `json:"balance" binding:"required,gt=0"`
 	Operation string  `json:"operation" binding:"required,oneof=set add subtract"`
 	Notes     string  `json:"notes"`
+	// GrantGachaTickets 为 true 且是加款时，按充值档位给用户送抽卡券（默认不送）。
+	GrantGachaTickets bool `json:"grant_gacha_tickets,omitempty"`
 }
 
 type BindUserAuthIdentityRequest struct {
@@ -423,6 +425,14 @@ func (h *UserHandler) UpdateBalance(c *gin.Context) {
 		Body:   req,
 	}
 	executeAdminIdempotentJSONWithResponse(c, "admin.users.balance.update", idempotencyPayload, service.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
+		// 送券只给全权管理员：受限管理员即使有加款权限也不能顺带发抽卡券。
+		if req.GrantGachaTickets && req.Operation == "add" && adminaccess.RestrictedFromContext(c.Request.Context()) == nil {
+			var operatorID int64
+			if subject, ok := middleware.GetAuthSubjectFromContext(c); ok {
+				operatorID = subject.UserID
+			}
+			ctx = service.WithGachaAdminTopUp(ctx, operatorID)
+		}
 		user, execErr := h.adminService.UpdateUserBalance(ctx, userID, req.Balance, req.Operation, req.Notes)
 		if execErr != nil {
 			return nil, execErr

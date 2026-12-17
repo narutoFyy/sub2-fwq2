@@ -150,6 +150,12 @@ type RedeemService struct {
 	entClient            *dbent.Client
 	authCacheInvalidator APIKeyAuthCacheInvalidator
 	affiliateService     *AffiliateService
+	gachaService         *GachaService
+}
+
+// SetGachaService 注入每日抽卡服务：余额兑换成功（卡密或站内支付）后按档送券。
+func (s *RedeemService) SetGachaService(g *GachaService) {
+	s.gachaService = g
 }
 
 // NewRedeemService 创建兑换码服务实例
@@ -601,6 +607,13 @@ func (s *RedeemService) redeemChecked(ctx context.Context, userID int64, code st
 
 	default:
 		return nil, unsupportedRedeemTypeError(redeemCode.Type)
+	}
+
+	// 充值送抽卡券和到账在同一个事务里：发券失败这次兑换整体失败，支付履约重试时会再来一遍
+	if redeemCode.Type == RedeemTypeBalance && redeemCode.Value > 0 && s.gachaService != nil {
+		if err := s.gachaService.OnBalanceRedeemed(txCtx, userID, redeemCode.Code, redeemCode.Value); err != nil {
+			return nil, err
+		}
 	}
 
 	// 提交事务

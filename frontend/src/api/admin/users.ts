@@ -176,12 +176,14 @@ export async function updateBalance(
   id: number,
   balance: number,
   operation: 'set' | 'add' | 'subtract' = 'set',
-  notes?: string
+  notes?: string,
+  options?: { grantGachaTickets?: boolean }
 ): Promise<AdminUser> {
   const { data } = await apiClient.post<AdminUser>(`/admin/users/${id}/balance`, {
     balance,
     operation,
-    notes: notes || ''
+    notes: notes || '',
+    ...(options?.grantGachaTickets && operation === 'add' ? { grant_gacha_tickets: true } : {})
   })
   return data
 }
