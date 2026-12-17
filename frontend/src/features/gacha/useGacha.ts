@@ -1,7 +1,7 @@
 // 抽卡页面与顶部入口共用的状态。接口通过 provide/inject 注入：正式环境用真实接口，
 // 开发预览页（/dev/gacha）注入模拟接口，方便不连后端调演出。
 import { inject, ref, type InjectionKey } from 'vue'
-import gachaAPI, { type GachaApi, type GachaDrawRecord, type GachaStatus, type GachaTicketTier } from '@/api/gacha'
+import gachaAPI, { type GachaActivity, type GachaApi, type GachaDrawRecord, type GachaStatus, type GachaTicketTier } from '@/api/gacha'
 import { useAuthStore } from '@/stores/auth'
 import { GACHA_CARDS, type GachaCard } from './catalog'
 
@@ -38,22 +38,45 @@ export function resetGachaStatus() {
 
 /** 共享的抽卡状态；force=false 时已有数据就不再请求，force=true 一定发新请求 */
 export function useGachaStatus(api: GachaApi = gachaAPI) {
-  async function load(force = false, check?: GachaDrawRecord[]): Promise<GachaStatus | null> {
+  function bindOwner() {
     const uid = currentUserId()
     if (uid !== ownerId) {
       resetGachaStatus()
       ownerId = uid
     }
+  }
+
+  async function checkActivity(cards: GachaDrawRecord[], previewCode?: string): Promise<GachaActivity | null> {
+    bindOwner()
+    const seq = ++requestSeq
+    inflight = null
+    loading.value = false
+    try {
+      const data = await api.checkShare(cards, previewCode)
+      if (seq !== requestSeq || currentUserId() !== ownerId) return null
+      // A preview approval is single-use. Keep the original full status (including
+      // free draw, expiry and collection) and replace only the live subset.
+      if (status.value) {
+        const { enabled, tickets_available, rules, invite_register_today, invite_register_paused } = data
+        status.value = { ...status.value, enabled, tickets_available, rules, invite_register_today, invite_register_paused }
+      }
+      return data
+    } catch {
+      if (seq === requestSeq && status.value?.rules) status.value.rules.invite_enabled = false
+      return null
+    }
+  }
+
+  async function load(force = false): Promise<GachaStatus | null> {
+    bindOwner()
     if (!force && status.value) return status.value
     if (!force && inflight) return inflight
     const seq = ++requestSeq
     loading.value = true
-    const req = (check ? api.checkShare(check) : api.getStatus())
+    const req = api.getStatus()
       .then((data) => {
         if (seq !== requestSeq || currentUserId() !== ownerId) return null
-        // A batch approval is single-use, never cache it with the shared page status.
-        const { share_valid: _approval, ...page } = data
-        status.value = page
+        status.value = data
         return data
       })
       .catch(() => {
@@ -81,7 +104,7 @@ export function useGachaStatus(api: GachaApi = gachaAPI) {
     status.value = { ...status.value, ...partial }
   }
 
-  return { status, loading, load, patch }
+  return { status, loading, load, patch, checkActivity }
 }
 
 /** 后端 card_id（1–51）→ 图鉴里的卡 */

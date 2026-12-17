@@ -6,7 +6,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed, readonly, nextTick } from 'vue'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
-import { bindSessionGuard, publishSession, readSession, removeSession } from '@/api/session'
+import { bindSessionGuard, coldStartRecovery, publishSession, readSession, removeSession } from '@/api/session'
 import { useTutorialWelcomeStore } from '@/features/tutorials/welcomeStore'
 import type {
   User,
@@ -91,6 +91,8 @@ export const useAuthStore = defineStore('auth', () => {
   const sessionChanged = ref(false)
   let tabKey = readSession().key
   let attempt = 0
+  let recoverSnapshot: ReturnType<typeof coldStartRecovery>
+  const invalidStartup = ref(false)
 
   // Invalidate the entire shell, including teleports, without logging out a newer session.
   function checkSession(session = readSession()): boolean {
@@ -136,7 +138,10 @@ export const useAuthStore = defineStore('auth', () => {
    * Also starts auto-refresh and immediately fetches latest user data
    */
   function checkAuth(): void {
+    if (sessionChanged.value) return
     bindTab()
+    recoverSnapshot = coldStartRecovery()
+    invalidStartup.value = !!recoverSnapshot
     if (!checkSession()) return
     const savedToken = localStorage.getItem(AUTH_TOKEN_KEY)
     const savedUser = localStorage.getItem(AUTH_USER_KEY)
@@ -171,6 +176,10 @@ export const useAuthStore = defineStore('auth', () => {
         if (readSession().key === tabKey) clearAuth({ preservePendingAuthSession: true })
       }
     }
+  }
+
+  async function recoverSession() {
+    if (sessionChanged.value) await recoverSnapshot?.()
   }
 
   /**
@@ -304,7 +313,16 @@ export const useAuthStore = defineStore('auth', () => {
   function setAuthFromResponse(response: AuthResponse): User {
     const { run_mode, ...userData } = response.user
     const expiresAt = response.expires_in ? Date.now() + response.expires_in * 1000 : undefined
-    publishSession(response.access_token, userData, response.refresh_token, expiresAt)
+    try {
+      publishSession(response.access_token, userData, response.refresh_token, expiresAt)
+    } catch (error) {
+      // OAuth may already have detached the old user before an unsuccessful write.
+      if (!user.value && readSession().token) {
+        sessionChanged.value = true
+        discardTabSession()
+      } else checkSession()
+      throw error
+    }
     bindTab()
     stopTokenRefresh()
     runMode.value = run_mode ?? 'standard'
@@ -438,8 +456,8 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function clearAuth(options?: { preservePendingAuthSession?: boolean }): void {
-    discardTabSession()
     removeSession()
+    discardTabSession()
     bindTab()
 
     if (options?.preservePendingAuthSession) {
@@ -474,6 +492,8 @@ export const useAuthStore = defineStore('auth', () => {
     logout,
     discardTabSession,
     sessionChanged: readonly(sessionChanged),
+    invalidStartup: readonly(invalidStartup),
+    recoverSession,
     checkSession,
     checkAuth,
     refreshUser,

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
+import { publishSession, readSession } from '@/api/session'
 import { useAuthStore } from '@/stores/auth'
 import { useTutorialWelcomeStore } from '@/features/tutorials/welcomeStore'
 
@@ -63,6 +64,60 @@ describe('useAuthStore', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  const jwt = (id: number) => 'synthetic.' + btoa(JSON.stringify({ user_id: id })) + '.test'
+  it.each(['missing', 'invalid', 'other', 'interrupted'])('recovers a stable bad JWT snapshot on cold start (%s)', async mode => {
+    publishSession(jwt(1), fakeUser, 'A')
+    if (mode === 'missing') localStorage.removeItem('auth_user')
+    if (mode === 'invalid') localStorage.setItem('auth_user', '{')
+    if (mode === 'other') localStorage.setItem('auth_user', JSON.stringify(fakeAdminUser))
+    if (mode === 'interrupted') localStorage.setItem('auth_generation', 'switching')
+    const store = useAuthStore()
+    store.checkAuth()
+    expect(store.invalidStartup).toBe(true)
+    expect(store.sessionChanged).toBe(true)
+    expect(store.isAuthenticated).toBe(false)
+    const recovery = store.recoverSession()
+    expect(localStorage.getItem('auth_token')).toBe(jwt(1))
+    await vi.advanceTimersByTimeAsync(250)
+    await recovery
+    expect(readSession()).toMatchObject({ valid: true, token: null, owner: null })
+    expect(localStorage.getItem('refresh_token')).toBeNull()
+  })
+
+  it('never clears a peer that completed sign-in during the recovery delay', async () => {
+    localStorage.setItem('auth_generation', 'switching')
+    const store = useAuthStore()
+    store.checkAuth()
+    const pending = store.recoverSession()
+    publishSession(jwt(2), fakeAdminUser, 'B')
+    await vi.advanceTimersByTimeAsync(250)
+    await pending
+    expect(readSession()).toMatchObject({ valid: true, owner: 2, token: jwt(2) })
+    expect(localStorage.getItem('refresh_token')).toBe('B')
+  })
+
+  it.each([false, true])('rolls back a storage failure without restoring over a peer (peer=%s)', peer => {
+    publishSession(jwt(1), fakeUser, 'A', 10)
+    const before = readSession()
+    const write = localStorage.setItem.bind(localStorage)
+    let fail = true
+    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation(function (this: Storage, key, val) {
+      if (key === 'refresh_token' && fail) {
+        fail = false
+        if (peer) publishSession(jwt(2), fakeAdminUser, 'B', 20)
+        throw new Error('storage quota')
+      }
+      return write(key, val)
+    })
+    try {
+      expect(() => publishSession(jwt(3), { id: 3 }, 'C', 30)).toThrow('storage quota')
+      if (peer) expect(readSession()).toMatchObject({ valid: true, owner: 2, token: jwt(2) })
+      else expect(readSession()).toEqual(before)
+      expect(localStorage.getItem('refresh_token')).toBe(peer ? 'B' : 'A')
+      expect(localStorage.getItem('token_expires_at')).toBe(peer ? '20' : '10')
+    } finally { spy.mockRestore() }
   })
 
   // --- login ---

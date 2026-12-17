@@ -1,10 +1,10 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { GachaStatus } from '@/api/gacha'
+import type { GachaActivity, GachaStatus } from '@/api/gacha'
 import { yuan } from '../useGacha'
 
 // Rollouts may still route to nodes without registration-switch, pause and cap checks.
-export function inviteAmounts(s: GachaStatus | null) {
+export function inviteAmounts(s: GachaActivity | null) {
   const r = s?.rules
   const cap = r?.invite_daily_cap
   const today = s?.invite_register_today

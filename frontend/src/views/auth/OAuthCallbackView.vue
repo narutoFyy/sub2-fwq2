@@ -146,6 +146,7 @@
 </template>
 
 <script setup lang="ts">
+import { takeCallback } from '@/api/authCallback'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -163,7 +164,7 @@ import {
   oauthAffiliatePayload
 } from '@/utils/oauthAffiliate'
 
-const route = useRoute()
+const route = takeCallback(useRoute())
 const router = useRouter()
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
@@ -198,10 +199,7 @@ const error = computed(
   () => (route.query.error as string) || (route.query.error_description as string) || ''
 )
 
-const fullUrl = computed(() => {
-  if (typeof window === 'undefined') return ''
-  return window.location.href
-})
+const fullUrl = route.manualUrl
 const providerName = computed(() =>
   pendingProvider.value === 'google' ? 'Google' : 'GitHub'
 )
@@ -217,12 +215,6 @@ const canSubmitRegistration = computed(() => {
   if (invitationRequired.value && !invitationCode.value.trim()) return false
   return true
 })
-
-function parseFragmentParams(): URLSearchParams {
-  const raw = typeof window !== 'undefined' ? window.location.hash : ''
-  const hash = raw.startsWith('#') ? raw.slice(1) : raw
-  return new URLSearchParams(hash)
-}
 
 function readTokenResponse(params: URLSearchParams): OAuthTokenResponse | null {
   const accessToken = params.get('access_token')?.trim() || ''
@@ -362,7 +354,7 @@ async function handleSubmitRegistration() {
 }
 
 onMounted(async () => {
-  const params = parseFragmentParams()
+  const params = route.fragment
   const tokenResponse = readTokenResponse(params)
   const fragmentError = params.get('error') || ''
   const fragmentErrorDescription =

@@ -2,7 +2,7 @@
   <Teleport to="body">
     <div
       class="tb"
-      :inert="blocked"
+      :inert="blocked || undefined"
       :class="[`tb--${phase}`, { 'is-instant': instant }]"
       role="dialog"
       aria-modal="true"
@@ -59,7 +59,7 @@
             {{ t('gacha.result.revealAll') }}
           </button>
           <template v-else>
-            <button type="button" class="g-btn" @click="emit('share')">{{ t('gacha.share.open') }}</button>
+            <button type="button" class="g-btn" @click="emit('share', $event)">{{ t('gacha.share.open') }}</button>
             <button type="button" class="g-btn" @click="emit('close')">{{ t('gacha.result.close') }}</button>
             <button v-if="canAgain" type="button" class="g-btn g-btn--primary" @click="emit('again')">
               {{ t('gacha.result.tenAgain') }}
@@ -122,7 +122,7 @@ const props = defineProps<{
   blocked?: boolean
 }>()
 
-const emit = defineEmits<{ (e: 'share'): void; (e: 'close'): void; (e: 'again'): void }>()
+const emit = defineEmits<{ (e: 'share', event: MouseEvent): void; (e: 'close'): void; (e: 'again'): void }>()
 const { t } = useI18n()
 
 interface Item {
@@ -199,12 +199,14 @@ function cardStyle(item: Item, i: number) {
 }
 
 function rewardText(record: GachaDrawRecord) {
+  if (record.ur_converted && record.reward === 0) return t('gacha.share.zeroCredit')
   if (record.rarity === 'UR' && !record.ur_converted) return t('gacha.odds.urPrize')
   return `+${formatReward(record.reward)}`
 }
 
 function noteFor(record: GachaDrawRecord) {
   if (record.rarity === 'UR') {
+    if (record.ur_converted && record.reward === 0) return t('gacha.share.zeroCreditNote')
     return record.ur_converted
       ? t('gacha.result.urConverted', { amount: formatReward(record.reward) })
       : t('gacha.result.urVoucher')

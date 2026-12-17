@@ -466,8 +466,25 @@ ORDER BY (rarity IN ('SSR','UR')) DESC, created_at DESC, id DESC LIMIT 24`)
 	return ids, nil
 }
 
+// Match GetUserStatus's spendable and daily-cap predicates. Revoking a signup
+// grant removes spendable tickets but does not restore that day's quota.
+func (r *gachaRepository) GetGachaActivity(ctx context.Context, userID int64, now, dayStart time.Time, previewCode string) (*service.GachaActivity, error) {
+	data := &service.GachaActivity{}
+	err := gachaScanRow(ctx, r.client, `
+SELECT COALESCE((SELECT SUM(remaining) FROM gacha_ticket_grants
+                   WHERE user_id=$1 AND status='active' AND remaining>0 AND expires_at>$2), 0),
+       COALESCE((SELECT SUM(quantity) FROM gacha_ticket_grants
+                   WHERE user_id=$1 AND source=$3 AND created_at>=$4), 0),
+       COALESCE(a.trial_grant_paused, false),
+       COALESCE($5 <> '' AND a.aff_code=$5, false)
+FROM (VALUES (1)) AS one(n) LEFT JOIN user_affiliates a ON a.user_id=$1`,
+		[]any{userID, now, service.GachaSourceInvite, dayStart, previewCode},
+		&data.TicketsAvailable, &data.InviteRegisterToday, &data.InviteRegisterPaused, &data.InviteMatches)
+	return data, err
+}
+
 // ShareableDraws validates the exact submitted PK set, never scans an unindexed batch.
-// Zero-credit ordinary cards are still legitimate draw results. UR vouchers must still exist.
+// A configured zero fallback is a valid historical result, but not a win for the feed.
 func (r *gachaRepository) ShareableDraws(ctx context.Context, userID int64, batch string, ids []int64) (bool, error) {
 	if userID <= 0 || batch == "" || (len(ids) != 1 && len(ids) != 10) {
 		return false, nil
@@ -482,7 +499,7 @@ WHERE d.id = ANY($1) AND d.user_id = $2 AND d.batch_id = $3
   AND d.slot BETWEEN 1 AND $4 AND d.status = 'granted' AND d.revoked_at IS NULL
   AND d.card_id BETWEEN 1 AND 51 AND (
     (d.rarity IN ('N','R','SR','SSR') AND NOT d.ur_converted AND d.reward_amount >= 0)
-    OR (d.rarity = 'UR' AND d.ur_converted AND d.reward_amount > 0 AND v.id IS NULL)
+    OR (d.rarity = 'UR' AND d.ur_converted AND d.reward_amount >= 0 AND v.id IS NULL)
     OR (d.rarity = 'UR' AND NOT d.ur_converted AND v.status IN ('pending','delivered')
         AND v.recovery_requested_at IS NULL AND v.recovered_at IS NULL)
   )`, []any{pq.Array(ids), userID, batch, len(ids)}, &valid)

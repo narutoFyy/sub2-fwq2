@@ -235,6 +235,7 @@
 </template>
 
 <script setup lang="ts">
+import { takeCallback } from '@/api/authCallback'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -260,7 +261,7 @@ import {
   oauthAffiliatePayload
 } from '@/utils/oauthAffiliate'
 
-const route = useRoute()
+const route = takeCallback(useRoute())
 const router = useRouter()
 const { t } = useI18n()
 
@@ -346,12 +347,6 @@ function persistPendingAuthSession(redirect?: string) {
 
 function clearPendingAuthSession() {
   authStore.clearPendingAuthSession()
-}
-
-function parseFragmentParams(): URLSearchParams {
-  const raw = typeof window !== 'undefined' ? window.location.hash : ''
-  const hash = raw.startsWith('#') ? raw.slice(1) : raw
-  return new URLSearchParams(hash)
 }
 
 function readLegacyFragmentLogin(params: URLSearchParams): OAuthTokenResponse | null {
@@ -746,7 +741,7 @@ async function handleSubmitTotpChallenge() {
 }
 
 onMounted(async () => {
-  const params = parseFragmentParams()
+  const params = route.fragment
   const legacyLogin = readLegacyFragmentLogin(params)
   const legacyPendingToken = params.get('pending_oauth_token')?.trim() || ''
   const error = params.get('error')

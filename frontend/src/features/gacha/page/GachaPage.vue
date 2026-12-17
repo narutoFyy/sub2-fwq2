@@ -1,5 +1,5 @@
 <template>
-  <div :inert="sharing" class="gacha mx-auto max-w-5xl space-y-6">
+  <div :inert="sharing || undefined" class="gacha mx-auto max-w-5xl space-y-6">
     <!-- 牌桌：始终是深色，卡和光效只在暗底上好看 -->
     <section class="stage" :class="{ 'is-busy': busy }">
       <PoolButton
@@ -26,7 +26,7 @@
             <h2 class="stage__name">{{ localizedCardName(single.card, locale) }}</h2>
             <p class="stage__reward">{{ singleNote }}</p>
             <div class="stage__actions">
-              <button type="button" class="g-btn" @click="sharing = true">{{ t('gacha.share.open') }}</button>
+              <button type="button" class="g-btn" @click="openShare">{{ t('gacha.share.open') }}</button>
               <button type="button" class="g-btn" @click="collect">{{ t('gacha.result.close') }}</button>
               <button v-if="againMode" type="button" class="g-btn g-btn--primary" @click="startDraw(againMode)">
                 {{ t('gacha.result.again') }}
@@ -166,7 +166,7 @@
       :total-reward="tenResult.total_reward"
       :can-again="canTen"
       :blocked="sharing"
-      @share="sharing = true"
+      @share="openShare"
       @close="closeBoard"
       @again="againTen"
     />
@@ -175,7 +175,7 @@
       v-if="sharing && resultCards.length"
       :cards="resultCards"
       :invite="!!terms?.canInvite"
-      @close="sharing = false"
+      @close="closeShare"
     />
 
     <CardViewer v-if="viewCard" :card="viewCard" @close="viewCard = null" />
@@ -183,7 +183,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import HoloCard from '../components/HoloCard.vue'
 import UrReveal from '../components/UrReveal.vue'
@@ -218,7 +218,7 @@ const emit = defineEmits<{ (e: 'rewarded', result: GachaDrawResult): void }>()
 const { t, locale } = useI18n()
 const api = useGachaApi()
 const appStore = useAppStore()
-const { status, load, patch } = useGachaStatus(api)
+const { status, load, patch, checkActivity, loading } = useGachaStatus(api)
 
 type Phase = 'idle' | 'requesting' | 'summoning' | 'result' | 'ten'
 type TabKey = 'book' | 'history' | 'tickets' | 'invites' | 'odds'
@@ -244,6 +244,23 @@ let fxSeq = 0
 
 const terms = useInviteTerms(() => status.value, () => api.inviteAvailable())
 const sharing = ref(false)
+let shareButton: HTMLElement | null = null
+
+function openShare(event?: Event) {
+  shareButton = event?.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  sharing.value = true
+}
+
+async function closeShare() {
+  const button = shareButton
+  shareButton = null
+  sharing.value = false
+  await nextTick()
+  if (button?.isConnected && !button.matches(':disabled') && !button.closest('[inert]') && sessionCurrent()) {
+    button.focus({ preventScroll: true })
+  }
+}
+
 const resultCards = computed(() => {
   if (phase.value === 'ten') return tenResult.value?.cards ?? []
   return phase.value === 'result' && single.value ? [single.value.record] : []
@@ -326,6 +343,7 @@ const singleNote = computed(() => {
   const r = single.value?.record
   if (!r) return ''
   if (r.rarity === 'UR') {
+    if (r.ur_converted && r.reward === 0) return t('gacha.share.zeroCreditNote')
     return r.ur_converted ? t('gacha.result.urConverted', { amount: formatReward(r.reward) }) : t('gacha.result.urVoucher')
   }
   return t('gacha.result.reward', { amount: formatReward(r.reward) })
@@ -500,7 +518,11 @@ onBeforeUnmount(() => {
 
 onMounted(async () => {
   document.addEventListener('visibilitychange', onVisibility)
-  ruleTimer = window.setInterval(refreshIfIdle, 30000)
+  ruleTimer = window.setInterval(() => {
+    if (!busy.value && !sharing.value && !loading.value && !document.hidden && status.value && sessionCurrent()) {
+      void checkActivity([])
+    }
+  }, 30000)
   const s = await load(true)
   if (disposed) return
   loadFailed.value = !s

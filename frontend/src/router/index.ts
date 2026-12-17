@@ -3,6 +3,7 @@
  * Defines all application routes with lazy loading and navigation guards
  */
 
+import { captureInitialCallback } from '@/api/authCallback'
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
@@ -871,6 +872,7 @@ const routes: RouteRecordRaw[] = [
 /**
  * Create router instance
  */
+captureInitialCallback()
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes,

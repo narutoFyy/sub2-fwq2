@@ -39,13 +39,14 @@
 </template>
 
 <script setup lang="ts">
+import { takeCallback } from '@/api/authCallback'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@/stores'
 
 const { t } = useI18n()
-const route = useRoute()
+const route = takeCallback(useRoute())
 const router = useRouter()
 const appStore = useAppStore()
 
@@ -69,12 +70,6 @@ function readQueryString(key: string): string {
   return typeof value === 'string' ? value : ''
 }
 
-function parseFragmentParams(): URLSearchParams {
-  const raw = typeof window !== 'undefined' ? window.location.hash : ''
-  const hash = raw.startsWith('#') ? raw.slice(1) : raw
-  return new URLSearchParams(hash)
-}
-
 function normalizeRedirectPath(path: string | null | undefined): string {
   const value = (path || '').trim()
   if (!value) return '/purchase'
@@ -96,7 +91,7 @@ function goBackToPayment() {
 }
 
 onMounted(async () => {
-  const fragment = parseFragmentParams()
+  const fragment = route.fragment
   const readParam = (key: string) => fragment.get(key) || readQueryString(key)
 
   const error = readParam('error') || readParam('err_msg') || readParam('errmsg')

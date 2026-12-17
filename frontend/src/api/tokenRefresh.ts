@@ -190,11 +190,26 @@ async function runRefresh(snapshot: AuthSnapshot, options: RefreshAuthTokensOpti
     if (peerResult) {
       return peerResult
     }
+    if (localStorage.getItem(REFRESH_TOKEN_KEY) !== snapshot.refreshToken) {
+      throw new Error('Session changed during token refresh')
+    }
     return requestTokenPair(snapshot, options.failedAccessToken, mayHaveUncoordinatedPeer)
   }
 
   if (typeof navigator !== 'undefined' && navigator.locks) {
-    return navigator.locks.request(`${TOKEN_REFRESH_LOCK_NAME}:${snapshot.key}`, () => refresh(false))
+    // Old tabs rotate the same one-use token under this origin-wide name.
+    // Only the in-document promise is generation-specific. Recheck after waiting.
+    return navigator.locks.request(TOKEN_REFRESH_LOCK_NAME, async () => {
+      // The lock handoff and storage notifications travel independently between
+      // renderers. Allow a pending rotation to arrive before spending the old RT,
+      // and let legacy waiters observe our publication before releasing the lock.
+      const peer = await waitForPeerRefresh(snapshot, options.failedAccessToken, Date.now() + PEER_REFRESH_POLL_MS)
+      if (peer) return peer
+      const result = await refresh(false)
+      await new Promise(resolve => window.setTimeout(resolve, PEER_REFRESH_POLL_MS))
+      if (!sameSession(snapshot)) throw new Error('Session changed during token refresh')
+      return result
+    })
   }
 
   return refresh(true)

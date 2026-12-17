@@ -68,7 +68,10 @@ func TestGachaFeed(t *testing.T) {
 }
 
 func (feedSettings) GetMultiple(context.Context, []string) (map[string]string, error) {
-	return nil, nil
+	return map[string]string{service.SettingKeyGachaConfig: `{"enabled":true}`, service.SettingKeyAffiliateEnabled: "true", service.SettingKeyRegistrationEnabled: "true"}, nil
+}
+func (r *feedRepo) GetGachaActivity(_ context.Context, _ int64, _, _ time.Time, code string) (*service.GachaActivity, error) {
+	return &service.GachaActivity{TicketsAvailable: 6, InviteMatches: code == "SELF"}, r.err
 }
 func (r *feedRepo) GetUserStatus(context.Context, int64, time.Time, time.Time) (*service.GachaUserStatusData, error) {
 	return &service.GachaUserStatusData{}, nil
@@ -99,6 +102,16 @@ func TestGachaShareStatus(t *testing.T) {
 	require.Equal(t, 200, check(7, `{}`).Code)
 	require.Contains(t, check(7, valid).Body.String(), `"share_valid":true`)
 	require.NotContains(t, check(8, valid).Body.String(), `"share_valid":true`)
+	const compact = `{"batch_id":"fake","draw_ids":[9],"compact":true,"preview_code":"SELF"}`
+	live := check(7, compact).Body.String()
+	for _, key := range []string{`"tickets_available":6`, `"share_valid":true`, `"invite_matches":true`} {
+		require.Contains(t, live, key)
+	}
+	for _, key := range []string{"SELF", "user_id", "recharge_30d", "pools", "today_free", "aff_code", "email"} {
+		require.NotContains(t, live, key)
+	}
+	require.NotContains(t, check(8, compact).Body.String(), "invite_matches")
+	require.NotContains(t, check(7, `{"compact":true,"preview_code":"SELF"}`).Body.String(), "invite_matches")
 	repo.err = errors.New("db unavailable")
 	require.Equal(t, 500, check(7, valid).Code)
 }

@@ -220,8 +220,8 @@ export function createMockGachaApi(): MockGachaApi {
       }
       return delay(status, 200)
     },
-    async checkShare(cards) {
-      return { ...await this.getStatus(), share_valid: cards.length > 0 && cards.every(c => c.status === 'granted') }
+    async checkShare(cards, code) {
+      return { ...await this.getStatus(), invite_matches: code === 'DEMO8K2Q', share_valid: cards.length > 0 && cards.every(c => c.status === 'granted') }
     },
     draw(mode) {
       const cards: GachaDrawRecord[] = []

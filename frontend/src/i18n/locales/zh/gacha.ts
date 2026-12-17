@@ -57,6 +57,12 @@ export default {
       credit: '获得 {amount} 额度'
     },
     share: {
+      invalidSession: '本机登录信息不完整，请重新登录。',
+      recover: '返回登录页',
+      recoveryFailed: '浏览器无法更新登录信息。请允许本站存储数据后重试。',
+      previewChanged: '战绩图已更新，尚未保存或复制。请确认新图后再次操作。',
+      zeroCredit: '缺货 · 折算 ¥0',
+      zeroCreditNote: '本月 Team 名额已发完，本次折算为 ¥0，未发放兑换券。',
       accountChanged: '登录账号已变更，请刷新页面。',
       open: '分享战绩',
       title: '战绩分享图',

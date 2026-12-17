@@ -205,6 +205,7 @@ type GachaOverview struct {
 }
 
 type GachaRepository interface {
+	GetGachaActivity(ctx context.Context, userID int64, now, dayStart time.Time, previewCode string) (*GachaActivity, error)
 	ShareableDraws(ctx context.Context, userID int64, batch string, ids []int64) (bool, error)
 	RecentWins(ctx context.Context) ([]GachaWin, error)
 	Draw(ctx context.Context, in GachaDrawInput, planner func(GachaDrawSnapshot) (*GachaDrawPlan, error)) (*GachaDrawCommitted, error)
@@ -369,6 +370,10 @@ func (s *GachaService) readConfig(ctx context.Context) (GachaConfig, error) {
 	if err != nil {
 		return GachaConfig{}, fmt.Errorf("read gacha config: %w", err)
 	}
+	return parseStoredGachaConfig(raw)
+}
+
+func parseStoredGachaConfig(raw string) (GachaConfig, error) {
 	var state struct {
 		Enabled *bool `json:"enabled"`
 	}
@@ -445,6 +450,60 @@ func (s *GachaService) Status(ctx context.Context, userID int64) (*GachaStatus, 
 	return s.status(ctx, userID, s.Config(ctx))
 }
 
+// GachaActivity is the small live subset of a page. Never include an affiliate
+// code, invitees, a user's profile, or a full draw record in this response.
+type GachaActivity struct {
+	Enabled              bool             `json:"enabled"`
+	TicketsAvailable     int              `json:"tickets_available"`
+	InviteRegisterToday  int              `json:"invite_register_today"`
+	InviteRegisterPaused bool             `json:"invite_register_paused"`
+	Rules                GachaPublicRules `json:"rules"`
+	ShareValid           bool             `json:"share_valid,omitempty"`
+	InviteMatches        bool             `json:"invite_matches,omitempty"`
+}
+
+// Activity needs only one settings read and one indexed user query. An open
+// preview additionally rechecks its exact batch, including voucher revocations.
+func (s *GachaService) Activity(ctx context.Context, userID int64, batch string, ids []int64, previewCode string) (*GachaActivity, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	repo := s.settingRepo()
+	if repo == nil {
+		return nil, errors.New("gacha settings repository unavailable")
+	}
+	flags, err := repo.GetMultiple(ctx, []string{SettingKeyGachaConfig, SettingKeyAffiliateEnabled, SettingKeyRegistrationEnabled})
+	if err != nil {
+		return nil, err
+	}
+	cfg := DefaultGachaConfig()
+	if raw, ok := flags[SettingKeyGachaConfig]; ok {
+		cfg, err = parseStoredGachaConfig(raw)
+		if err != nil {
+			return nil, err
+		}
+	}
+	now := s.now()
+	data, err := s.repo.GetGachaActivity(ctx, userID, now, gachaDayStart(now), previewCode)
+	if err != nil {
+		return nil, err
+	}
+	data.Enabled = cfg.Enabled
+	data.Rules = publicGachaRules(cfg)
+	data.Rules.InviteEnabled = data.Rules.InviteEnabled && promotionEnabled(flags)
+	if len(ids) != 0 {
+		data.ShareValid, err = s.repo.ShareableDraws(ctx, userID, batch, ids)
+		if err != nil {
+			return nil, err
+		}
+	}
+	data.InviteMatches = data.InviteMatches && data.ShareValid && data.Rules.InviteEnabled
+	return data, nil
+}
+
+func promotionEnabled(flags map[string]string) bool {
+	return flags[SettingKeyAffiliateEnabled] == "true" && flags[SettingKeyRegistrationEnabled] == "true"
+}
+
 // ShareStatus bypasses the per-node configuration cache for explicit share/copy actions.
 // A missing batch requests just the current promotion rules, never poster approval.
 func (s *GachaService) ShareStatus(ctx context.Context, userID int64, batch string, ids []int64) (*GachaStatus, error) {
@@ -506,7 +565,7 @@ func (s *GachaService) status(ctx context.Context, userID int64, cfg GachaConfig
 	if status.Rules.InviteEnabled {
 		// The sign-up link needs both switches. Fail closed for promotion only.
 		flags, flagErr := s.settingRepo().GetMultiple(ctx, []string{SettingKeyAffiliateEnabled, SettingKeyRegistrationEnabled})
-		status.Rules.InviteEnabled = flagErr == nil && flags[SettingKeyAffiliateEnabled] == "true" && flags[SettingKeyRegistrationEnabled] == "true"
+		status.Rules.InviteEnabled = flagErr == nil && promotionEnabled(flags)
 	}
 	return status, nil
 }

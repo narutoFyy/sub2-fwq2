@@ -101,12 +101,50 @@ describe('refreshAuthTokens', () => {
 
     const result = await refreshAuthTokens({ failedAccessToken: 'old-access' })
 
+    expect(request).toHaveBeenCalledWith('sub2api-auth-token-refresh', expect.any(Function))
     expect(request).toHaveBeenCalledTimes(1)
     expect(mockedPost).not.toHaveBeenCalled()
     expect(result).toMatchObject({
       access_token: 'peer-access',
       refresh_token: 'peer-refresh'
     })
+  })
+
+  it.each([false, true])('rechecks generation and adopts only a same-session rotation after a slow legacy lock (relogin=%s)', async relogin => {
+    vi.useFakeTimers()
+    seedSession()
+    const { publishSession } = await import('@/api/session')
+    const { refreshAuthTokens } = await import('@/api/tokenRefresh')
+    const request = vi.fn(async (name: string, callback: () => Promise<unknown>) => {
+      expect(name).toBe('sub2api-auth-token-refresh')
+      await new Promise(resolve => setTimeout(resolve, 1500))
+      if (relogin) publishSession('new-owner', { id: 8 }, 'next', Date.now() + 3600000)
+      else seedSession({ auth_token: 'peer', refresh_token: 'rotated', token_expires_at: String(Date.now() + 3600000) })
+      return callback()
+    })
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } })
+    const pending = refreshAuthTokens()
+    const result = relogin ? expect(pending).rejects.toThrow('Session changed') : expect(pending).resolves.toMatchObject({ refresh_token: 'rotated' })
+    await vi.advanceTimersByTimeAsync(1500)
+    await result
+    expect(mockedPost).not.toHaveBeenCalled()
+  })
+
+  it('adopts a legacy rotation if storage arrives one task after the lock', async () => {
+    vi.useFakeTimers()
+    seedSession()
+    const request = vi.fn(async (_name: string, callback: () => Promise<unknown>) => {
+      window.setTimeout(() => seedSession({
+        auth_token: 'peer', refresh_token: 'rotated', token_expires_at: String(Date.now() + 3600000)
+      }), 5)
+      return callback()
+    })
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } })
+    const { refreshAuthTokens } = await import('@/api/tokenRefresh')
+    const pending = refreshAuthTokens()
+    await vi.advanceTimersByTimeAsync(25)
+    await expect(pending).resolves.toMatchObject({ refresh_token: 'rotated' })
+    expect(mockedPost).not.toHaveBeenCalled()
   })
 
   it('does not mistake boundary timer jitter for a completed peer refresh', async () => {
@@ -120,7 +158,9 @@ describe('refreshAuthTokens', () => {
     })
     const { refreshAuthTokens } = await import('@/api/tokenRefresh')
 
-    await expect(refreshAuthTokens()).resolves.toMatchObject({ access_token: 'new-access' })
+    const pending = refreshAuthTokens()
+    await vi.advanceTimersByTimeAsync(50)
+    await expect(pending).resolves.toMatchObject({ access_token: 'new-access' })
 
     expect(request).toHaveBeenCalledTimes(1)
     expect(mockedPost).toHaveBeenCalledTimes(1)

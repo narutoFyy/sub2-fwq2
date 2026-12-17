@@ -4,6 +4,7 @@
       <template v-if="image">
         <img class="poster" :src="image" :alt="t('gacha.share.title')" />
         <p class="mt-3">{{ link ? t('gacha.share.hint') : t('gacha.share.noLink') }}</p>
+        <p v-if="updated" role="status" class="mt-2 font-medium">{{ t('gacha.share.previewChanged') }}</p>
         <p v-if="link" class="mt-1 break-all text-xs select-all">{{ link }}</p>
       </template>
       <p v-else role="status">{{ t(errorKey || 'gacha.share.loading') }}</p>
@@ -34,11 +35,13 @@ const { t, locale } = useI18n()
 const { copyToClipboard } = useClipboard()
 const api = useGachaApi()
 const owner = currentUserId()
-const { load } = useGachaStatus(api)
+const { checkActivity } = useGachaStatus(api)
 const image = ref('')
 const link = ref('')
 const errorKey = ref('')
 const checking = ref(false)
+const updated = ref(false)
+let ownerTimer: number | undefined
 let sequence = 0
 let timer: number | undefined
 
@@ -48,6 +51,7 @@ function clear() {
   if (image.value) URL.revokeObjectURL(image.value)
   image.value = ''
   link.value = ''
+  updated.value = false
 }
 
 function sameOwner() {
@@ -56,7 +60,7 @@ function sameOwner() {
 
 // Never expose a persistent download href. Revalidate after the potentially slow affiliate
 // lookup and require a second click if the current link no longer matches the preview.
-async function check(action: 'preview' | 'save' | 'copy' = 'preview') {
+async function check(action: 'preview' | 'save' | 'copy' | 'poll' = 'preview') {
   if (checking.value || !sameOwner() || document.hidden) return
   const request = ++sequence
   const stale = () => request !== sequence || !sameOwner()
@@ -65,16 +69,18 @@ async function check(action: 'preview' | 'save' | 'copy' = 'preview') {
   try {
     const lookup = () => api.getInviteLink().catch(() => '')
     const requested = props.invite && api.inviteAvailable()
-    let candidate = requested ? await lookup() : ''
+    const polling = action === 'poll'
+    let candidate = polling ? link.value : requested ? await lookup() : ''
     if (stale()) return
-    let fresh = await load(true, props.cards)
+    const verify = () => checkActivity(props.cards, candidate ? new URL(candidate).searchParams.get('aff') ?? undefined : undefined)
+    let fresh = await verify()
     if (stale()) return
     // A retry on a current node may restore eligibility suppressed by a legacy 404.
     // Recheck the batch after this late lookup too, before using the recovered link.
-    if (!requested && fresh?.share_valid && props.invite && api.inviteAvailable() && inviteAmounts(fresh)?.canInvite) {
+    if (!polling && !requested && fresh?.share_valid && props.invite && api.inviteAvailable() && inviteAmounts(fresh)?.canInvite) {
       candidate = await lookup()
       if (stale()) return
-      fresh = await load(true, props.cards)
+      fresh = await verify()
       if (stale()) return
     }
     if (!fresh?.share_valid) {
@@ -82,8 +88,9 @@ async function check(action: 'preview' | 'save' | 'copy' = 'preview') {
       errorKey.value = fresh ? 'gacha.share.unavailable' : 'gacha.share.unverified'
       return
     }
-    const invite = props.invite && api.inviteAvailable() && inviteAmounts(fresh)?.canInvite ? candidate : ''
+    const invite = fresh.invite_matches && props.invite && api.inviteAvailable() && inviteAmounts(fresh)?.canInvite ? candidate : ''
     if (image.value && invite === link.value) {
+      if (!polling) updated.value = false
       if (action === 'copy' && invite) {
         await copyToClipboard(invite, t('gacha.invite.copied'), () => !stale() && props.invite && api.inviteAvailable())
       }
@@ -95,6 +102,7 @@ async function check(action: 'preview' | 'save' | 'copy' = 'preview') {
       }
       return
     }
+    updated.value = action === 'save' || action === 'copy'
     if (image.value) URL.revokeObjectURL(image.value)
     image.value = ''
     link.value = ''
@@ -119,8 +127,8 @@ function restart() {
   void check()
 }
 function refresh() {
-  if (document.hidden) clear()
-  else void check()
+  if (document.hidden || !sameOwner()) clear()
+  else void check(image.value ? 'poll' : 'preview')
 }
 watch([() => props.cards, locale], restart, { immediate: true })
 watch(() => props.invite, () => {
@@ -131,12 +139,20 @@ watch(currentUserId, () => {
   emit('close')
 }, { flush: 'sync' })
 onMounted(() => {
-  timer = window.setInterval(refresh, 30000)
+  // A backgrounded or suspended document may miss storage and focus events.
+  // Check local ownership only. Never poll the affiliate detail endpoint.
+  ownerTimer = window.setInterval(() => {
+    if (!sameOwner()) clear()
+  }, 1500)
+  timer = window.setInterval(() => {
+    if (!document.hidden && sameOwner()) void check('poll')
+  }, 30000)
   document.addEventListener('visibilitychange', refresh)
   window.addEventListener('focus', refresh)
 })
 onBeforeUnmount(() => {
   window.clearInterval(timer)
+  window.clearInterval(ownerTimer)
   document.removeEventListener('visibilitychange', refresh)
   window.removeEventListener('focus', refresh)
   clear()

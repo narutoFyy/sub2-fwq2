@@ -2,6 +2,7 @@ import { defineComponent, ref } from 'vue'
 import { flushPromises, mount, shallowMount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import * as session from '@/api/session'
 import { getInviteLink, type GachaDrawRecord, type GachaStatus } from '@/api/gacha'
 import zh from '@/i18n/locales/zh/gacha'
 import en from '@/i18n/locales/en/gacha'
@@ -39,6 +40,7 @@ const status = () => ({
   rules: { invite_daily_cap: 0, invite_enabled: true, invite_register_tickets: 1, invite_paid_threshold: 10, invite_paid_tickets: 3 }
 } as GachaStatus)
 const api = {
+  getHistory: vi.fn(), getTickets: vi.fn(), getInvites: vi.fn(), dismissIntro: vi.fn(),
   checkShare: vi.fn(), getStatus: vi.fn(), draw: vi.fn(), getCollection: async () => [], getRecentWins: vi.fn(),
   getInviteLink: vi.fn(), inviteAvailable: vi.fn()
 }
@@ -53,7 +55,7 @@ beforeEach(() => {
   owner.value = 1
   api.inviteAvailable.mockReturnValue(true)
   api.getStatus.mockResolvedValue(status())
-  api.checkShare.mockResolvedValue({ ...status(), share_valid: true })
+  api.checkShare.mockResolvedValue({ ...status(), share_valid: true, invite_matches: true })
   api.getInviteLink.mockResolvedValue('https://local.test/register?aff=ABCD')
   mocks.poster.mockResolvedValue(new Blob())
   mocks.flag.mockReturnValue(true)
@@ -134,7 +136,7 @@ it('hides the feed, progress and invite tab while draws are closed', async () =>
 it('renders only anonymous prize fields, distinguishes voucher and conversion and removes stale wins', async () => {
   vi.useFakeTimers()
   const ur = { card_id: 51, rarity: 'UR', reward: 0, ur_converted: false }
-  api.getRecentWins.mockResolvedValueOnce([ur, { ...ur, reward: 17, ur_converted: true }, record, { ...record, card_id: 99 }])
+  api.getRecentWins.mockResolvedValueOnce([ur, { ...ur, reward: 17, ur_converted: true }, { ...ur, ur_converted: true }, { ...record, reward: 0 }, record, { ...record, card_id: 99 }])
     .mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('offline'))
   const feed = mount(RecentWins, { global: options('en') })
   await flushPromises()
@@ -180,14 +182,14 @@ it('only shares the completed draw on request and allows a retry after a failed 
   dialog.unmount()
 })
 
-function mountDialog(invite = true) {
+function mountDialog(invite = true, locale = 'zh') {
   vi.stubGlobal('URL', class extends URL {
     static createObjectURL = vi.fn(() => 'blob:fixture')
     static revokeObjectURL = vi.fn()
   })
   return mount(ShareDialog, {
     props: { cards: [record], invite },
-    global: { ...options(), stubs: { BaseDialog: { template: '<div><slot/><slot name="footer"/></div>' } } }
+    global: { ...options(locale), stubs: { BaseDialog: { template: '<div><slot/><slot name="footer"/></div>' } } }
   })
 }
 
@@ -260,7 +262,8 @@ it('fails closed on alternating legacy, current and unavailable status nodes', a
   delete old.rules!.invite_daily_cap
   delete old.invite_register_today
   delete old.invite_register_paused
-  api.getStatus.mockResolvedValueOnce(old).mockResolvedValueOnce(status()).mockRejectedValueOnce(new Error('offline'))
+  api.getStatus.mockResolvedValueOnce(old)
+  api.checkShare.mockResolvedValueOnce(status()).mockRejectedValueOnce(new Error('offline'))
   const page = shallowMount(GachaPage, { global: options() })
   await flushPromises()
   expect(page.getComponent(TenProgress).props('terms')).toBeNull()
@@ -269,6 +272,8 @@ it('fails closed on alternating legacy, current and unavailable status nodes', a
   await vi.advanceTimersByTimeAsync(30000)
   expect(page.getComponent(TenProgress).props('terms')).toBeNull()
   expect(page.getComponent(TenProgress).props('tickets')).toBe(6)
+  expect(api.getStatus).toHaveBeenCalledTimes(1)
+  expect(api.checkShare).toHaveBeenCalledTimes(2)
   page.unmount()
 })
 
@@ -286,7 +291,7 @@ it.each(['disabled', 'closed', 'capped', 'paused', 'old'])('removes stale promot
   const dialog = mountDialog()
   await flushPromises()
   expect(dialog.html()).toContain('ABCD')
-  api.checkShare.mockResolvedValue({ ...fresh, share_valid: true })
+  api.checkShare.mockResolvedValue({ ...fresh, share_valid: true, invite_matches: true })
   const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
   await dialog.get('button.btn-secondary').trigger('click')
   await flushPromises()
@@ -319,11 +324,11 @@ it('restores a verified link on the first retry after a legacy 404 and rechecks 
     static revokeObjectURL = vi.fn()
   })
   api.checkShare.mockRejectedValueOnce(new Error('404'))
+  await useGachaStatus(api).load(true)
   const page = mount(defineComponent({
     components: { ShareDialog },
     setup() {
       const { status: shared } = useGachaStatus()
-      shared.value = status()
       const terms = useInviteTerms(() => shared.value, () => true)
       return { terms, cards: [record] }
     },
@@ -371,16 +376,68 @@ it('blocks background ten-pull actions, closes sharing cleanly and respects acti
   await flushPromises()
   expect(api.draw).toHaveBeenCalledTimes(1)
   page.getComponent(ShareDialog).vm.$emit('close')
-  api.getStatus.mockResolvedValue({ ...ten, enabled: false })
+  api.checkShare.mockResolvedValue({ ...ten, enabled: false })
   await vi.advanceTimersByTimeAsync(30000)
   expect(board.props('canAgain')).toBe(false)
   board.vm.$emit('again')
   expect(api.draw).toHaveBeenCalledTimes(1)
   board.vm.$emit('close')
   await flushPromises()
-  api.getStatus.mockResolvedValue(ten)
+  api.checkShare.mockResolvedValue(ten)
   await vi.advanceTimersByTimeAsync(30000)
   await page.get('[mode="ten"]').trigger('click')
   expect(api.draw).toHaveBeenCalledTimes(2)
   page.unmount()
+})
+
+it('polls only the batch and current code, then removes a stale preview without a backend request', async () => {
+  vi.useFakeTimers()
+  const dialog = mountDialog()
+  await flushPromises()
+  await vi.advanceTimersByTimeAsync(30000)
+  expect(api.getInviteLink).toHaveBeenCalledTimes(1)
+  expect(api.checkShare).toHaveBeenLastCalledWith([record], 'ABCD')
+  expect(dialog.text()).toContain('ABCD')
+  api.checkShare.mockResolvedValue({ ...status(), share_valid: true, invite_matches: false })
+  await vi.advanceTimersByTimeAsync(30000)
+  expect(dialog.text()).not.toContain('ABCD')
+  expect(api.getInviteLink).toHaveBeenCalledTimes(1)
+  vi.spyOn(session, 'sessionCurrent').mockReturnValue(false)
+  await vi.advanceTimersByTimeAsync(1500)
+  expect(dialog.find('img').exists()).toBe(false)
+  expect(api.checkShare).toHaveBeenCalledTimes(3)
+  dialog.unmount()
+})
+
+it.each(['zh', 'en'])('requests confirmation after the link changes before save (%s)', async locale => {
+  const dialog = mountDialog(true, locale)
+  await flushPromises()
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  api.getInviteLink.mockResolvedValue('https://local.test/register?aff=NEXT')
+  await dialog.get('.btn-primary').trigger('click')
+  await flushPromises()
+  expect(dialog.text()).toContain('NEXT')
+  expect(dialog.get('[role=status]').text()).toContain(locale === 'zh' ? '请确认新图' : 'Review the new image')
+  expect(click).not.toHaveBeenCalled()
+  await dialog.get('.btn-primary').trigger('click')
+  await flushPromises()
+  expect(click).toHaveBeenCalledTimes(1)
+  dialog.unmount()
+})
+
+it('restores the share trigger after the dialog unmounts', async () => {
+  api.draw.mockResolvedValue({ ...status(), cards: [record] })
+  const page = shallowMount(GachaPage, { global: options(), attachTo: document.body })
+  try {
+    await flushPromises()
+    await page.get('[mode="one"]').trigger('click')
+    await flushPromises()
+    page.getComponent({ name: 'SummonFx' }).vm.$emit('done')
+    await flushPromises()
+    const trigger = page.get('.stage__actions button')
+    await trigger.trigger('click')
+    page.getComponent(ShareDialog).vm.$emit('close')
+    await flushPromises()
+    expect(document.activeElement).toBe(trigger.element)
+  } finally { page.unmount() }
 })

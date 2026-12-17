@@ -57,6 +57,12 @@ export default {
       credit: 'Won {amount} credit'
     },
     share: {
+      invalidSession: 'Your saved session is incomplete. Sign in again.',
+      recover: 'Back to sign in',
+      recoveryFailed: 'Cannot update your session. Allow site storage and try again.',
+      previewChanged: 'Preview updated. Nothing was saved or copied. Review the new image and try again.',
+      zeroCredit: '¥0 credit',
+      zeroCreditNote: 'No Team seats remain. Converted to ¥0 credit. No voucher was issued.',
       accountChanged: 'Your account has changed. Reload this page.',
       open: 'Share results',
       title: 'Your result card',

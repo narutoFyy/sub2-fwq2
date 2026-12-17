@@ -10,7 +10,7 @@ import { currentUserId, useGachaApi, useGachaStatus } from '../useGacha'
 export function useInviteCopy(canInvite: () => boolean) {
   const { t } = useI18n()
   const api = useGachaApi()
-  const { load } = useGachaStatus(api)
+  const { checkActivity } = useGachaStatus(api)
   const appStore = useAppStore()
   const { copyToClipboard } = useClipboard()
   const copying = ref(false)
@@ -24,7 +24,7 @@ export function useInviteCopy(canInvite: () => boolean) {
     try {
       const link = await api.getInviteLink()
       if (disposed || !sessionCurrent() || currentUserId() !== owner) return
-      const fresh = await load(true, [])
+      const fresh = await checkActivity([])
       if (disposed || !sessionCurrent() || currentUserId() !== owner) return
       if (!canInvite() || !api.inviteAvailable() || !inviteAmounts(fresh)?.canInvite) throw new Error('Invite unavailable')
       await copyToClipboard(link, t('gacha.invite.copied'), () =>

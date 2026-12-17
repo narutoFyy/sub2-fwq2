@@ -241,6 +241,14 @@ func TestPlanGachaDrawURVoucherAndStockFallback(t *testing.T) {
 	require.False(t, last.URVoucher)
 	require.True(t, last.URConverted, "本月库存用完自动换成额度")
 	require.InDelta(t, cfg.URFallbackAmount, last.Reward, 1e-9)
+	cfg.URFallbackAmount = 0
+	require.NoError(t, cfg.Validate())
+	plan, err = PlanGachaDraw(cfg, GachaPoolTen, GachaDrawSnapshot{TicketsAvailable: 10, URIssuedThisMonth: cfg.URMonthlyStock}, &seqRandom{vals: vals})
+	require.NoError(t, err)
+	require.True(t, plan.Outcomes[9].URConverted)
+	require.False(t, plan.Outcomes[9].URVoucher)
+	require.Zero(t, plan.Outcomes[9].Reward)
+
 }
 
 func TestPlanGachaDrawPityForcesSSR(t *testing.T) {

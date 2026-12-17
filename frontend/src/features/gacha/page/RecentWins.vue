@@ -46,7 +46,7 @@ async function refresh() {
       const card = cardById(w.card_id)
       return Number(card.id) === w.card_id && card.rarity === w.rarity &&
         Number.isFinite(w.reward) && w.reward >= 0 && typeof w.ur_converted === 'boolean' &&
-        (!w.ur_converted || w.rarity === 'UR')
+        (!w.ur_converted || w.rarity === 'UR') && (w.reward > 0 || (w.rarity === 'UR' && !w.ur_converted))
     }).slice(0, 8)
   } catch {
     if (seq === request) wins.value = []

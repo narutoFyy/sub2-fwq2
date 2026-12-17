@@ -145,9 +145,12 @@ export interface GachaInvitePage extends PaginatedResponse<GachaInviteRecord> {
   summary: GachaInviteSummary
 }
 
+export type GachaActivity = Pick<GachaStatus, 'enabled' | 'tickets_available' | 'invite_register_today' |
+  'invite_register_paused' | 'rules' | 'share_valid'> & { invite_matches?: boolean }
+
 export interface GachaApi {
   getStatus(): Promise<GachaStatus>
-  checkShare(cards: GachaDrawRecord[]): Promise<GachaStatus>
+  checkShare(cards: GachaDrawRecord[], previewCode?: string): Promise<GachaActivity>
   getRecentWins(): Promise<GachaWin[]>
   draw(mode: GachaDrawMode): Promise<GachaDrawResult>
   getHistory(page?: number, pageSize?: number): Promise<PaginatedResponse<GachaDrawRecord>>
@@ -168,13 +171,15 @@ export async function getStatus(): Promise<GachaStatus> {
 }
 
 /** No cards means check only current promotion rules. Never infer approval from an old status. */
-export async function checkShare(cards: GachaDrawRecord[]): Promise<GachaStatus> {
+export async function checkShare(cards: GachaDrawRecord[], previewCode?: string): Promise<GachaActivity> {
   const owner = useAuthStore().user?.id
   if (!owner || !sessionCurrent() || cards.some(c => c.user_id !== owner || c.batch_id !== cards[0].batch_id || c.status !== 'granted')) {
     throw new Error('Invalid draw owner')
   }
   const body = cards.length ? { batch_id: cards[0].batch_id, draw_ids: cards.map(c => c.id) } : {}
-  const { data } = await apiClient.post<GachaStatus>('/gacha/share-check', body, { timeout: 5000 })
+  const { data } = await apiClient.post<GachaActivity>('/gacha/share-check', {
+    ...body, compact: true, preview_code: previewCode
+  }, { timeout: 5000 })
   return data
 }
 

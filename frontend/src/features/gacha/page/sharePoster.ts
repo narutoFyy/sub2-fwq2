@@ -82,7 +82,8 @@ export async function sharePoster(records: GachaDrawRecord[], link: string, loca
     ctx.shadowBlur = r.rarity === 'UR' || r.rarity === 'SSR' ? 30 : 8
     ctx.drawImage(image, x, y, w, h)
     ctx.restore()
-    const prize = r.ur_converted ? t('gacha.share.converted', { amount: formatReward(r.reward) })
+    const prize = r.ur_converted && r.reward === 0 ? t('gacha.share.zeroCredit')
+      : r.ur_converted ? t('gacha.share.converted', { amount: formatReward(r.reward) })
       : r.rarity === 'UR' ? t('gacha.share.voucher') : '+' + formatReward(r.reward)
     if (ten) {
       label(r.rarity, x + w / 2, y + h + 40, 32, color, w, 'center', 700)

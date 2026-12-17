@@ -21,6 +21,7 @@
           <p v-else-if="item.rarity === 'UR' && !item.ur_converted" class="text-amber-700 dark:text-amber-300">
             {{ t('gacha.history.voucher') }}
           </p>
+          <p v-else-if="item.ur_converted && item.reward === 0">{{ t('gacha.share.zeroCredit') }}</p>
           <p v-else class="text-gray-700 dark:text-gray-200">+{{ formatReward(item.reward) }}</p>
         </div>
       </li>

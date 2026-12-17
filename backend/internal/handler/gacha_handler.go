@@ -49,14 +49,26 @@ func (h *GachaHandler) ShareStatus(c *gin.Context) {
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024)
 	var req struct {
-		Batch string  `json:"batch_id" binding:"max=40"`
-		IDs   []int64 `json:"draw_ids" binding:"max=10,dive,gt=0"`
+		Compact     bool    `json:"compact"`
+		PreviewCode string  `json:"preview_code" binding:"max=128"`
+		Batch       string  `json:"batch_id" binding:"max=40"`
+		IDs         []int64 `json:"draw_ids" binding:"max=10,dive,gt=0"`
 	}
 	if c.ShouldBindJSON(&req) != nil || (len(req.IDs) == 0) != (req.Batch == "") ||
 		(len(req.IDs) != 0 && len(req.IDs) != 1 && len(req.IDs) != 10) {
 		response.BadRequest(c, "Invalid draw batch")
 		return
 	}
+	if req.Compact {
+		activity, err := h.gachaService.Activity(c.Request.Context(), subject.UserID, req.Batch, req.IDs, req.PreviewCode)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		response.Success(c, activity)
+		return
+	}
+	// Preserve the original full response for clients without compact support.
 	status, err := h.gachaService.ShareStatus(c.Request.Context(), subject.UserID, req.Batch, req.IDs)
 	if err != nil {
 		response.ErrorFrom(c, err)

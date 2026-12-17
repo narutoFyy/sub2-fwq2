@@ -357,6 +357,15 @@ VALUES ($1, $2, $3, $4, NOW(), NOW())`, u.ID, fmt.Sprintf("GT%d", u.ID), inviter
 	require.True(t, st.InviteRegisterPaused)
 	require.Zero(t, st.InviteTickets)
 	require.Equal(t, 2, st.InviteRegisterToday, "the grant cap counts issued quantities, even revoked ones")
+	live, err := repo.GetGachaActivity(ctx, inviter.ID, time.Now(), in.DayStart, fmt.Sprintf("PA%d", inviter.ID))
+	require.NoError(t, err)
+	require.Equal(t, st.TicketsAvailable, live.TicketsAvailable)
+	require.Equal(t, st.InviteRegisterToday, live.InviteRegisterToday)
+	require.Equal(t, st.InviteRegisterPaused, live.InviteRegisterPaused)
+	require.True(t, live.InviteMatches)
+	live, err = repo.GetGachaActivity(ctx, inviter.ID, time.Now(), in.DayStart, "other")
+	require.NoError(t, err)
+	require.False(t, live.InviteMatches)
 	st, err = repo.GetUserStatus(ctx, inviter.ID, time.Now(), in.DayStart.AddDate(0, 0, 1))
 	require.NoError(t, err)
 	require.Zero(t, st.InviteRegisterToday)
@@ -775,4 +784,33 @@ func TestGachaRepository_RecentWins(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, wins, 3)
 	require.True(t, wins[1].URConverted)
+}
+
+func TestGachaRepository_ZeroFallbackIsShareableButNotBroadcast(t *testing.T) {
+	ctx := t.Context()
+	client := testEntClient(t)
+	repo := NewGachaRepository(client)
+	u := mustCreateGachaUser(t, "sold-out", 0)
+	grantForTest(t, repo, u.ID, "zero-fallback", 10, time.Now().Add(time.Hour))
+	res, err := repo.Draw(ctx, gachaTestInput(u.ID, service.GachaPoolTen), func(service.GachaDrawSnapshot) (*service.GachaDrawPlan, error) {
+		return fixedTenPlan(service.GachaDrawOutcome{CardID: 51, Rarity: service.GachaRarityUR, URConverted: true}), nil
+	})
+	require.NoError(t, err)
+	var ids []int64
+	for _, d := range res.Records {
+		ids = append(ids, d.ID)
+	}
+	valid, err := repo.ShareableDraws(ctx, u.ID, res.Records[0].BatchID, ids)
+	require.NoError(t, err)
+	require.True(t, valid)
+	wins, err := repo.RecentWins(ctx)
+	require.NoError(t, err)
+	for _, w := range wins {
+		require.False(t, w.URConverted && w.Reward == 0)
+	}
+	_, err = client.ExecContext(ctx, `UPDATE gacha_draws SET status='revoked', revoked_at=now() WHERE id=$1`, ids[9])
+	require.NoError(t, err)
+	valid, err = repo.ShareableDraws(ctx, u.ID, res.Records[0].BatchID, ids)
+	require.NoError(t, err)
+	require.False(t, valid)
 }
