@@ -230,12 +230,17 @@ func TestGachaRepository_RefundClawbackRevokesTicketsDrawsAndVoucher(t *testing.
 	require.Equal(t, 15, n)
 
 	res, err := repo.Draw(ctx, gachaTestInput(u.ID, service.GachaPoolTen), func(snap service.GachaDrawSnapshot) (*service.GachaDrawPlan, error) {
-		return fixedTenPlan(service.GachaDrawOutcome{CardID: 0, Rarity: service.GachaRarityUR, URVoucher: true}), nil
+		return fixedTenPlan(service.GachaDrawOutcome{CardID: 51, Rarity: service.GachaRarityUR, URVoucher: true}), nil
 	})
 	require.NoError(t, err)
 	require.Len(t, res.VoucherIDs, 1)
 	require.InDelta(t, 1.8, querySingleFloat(t, ctx, client, `SELECT balance FROM users WHERE id = $1`, u.ID), 1e-9)
 
+	feed := NewGachaRepository(client)
+	wins, err := feed.RecentWins(ctx)
+	require.NoError(t, err)
+	require.Len(t, wins, 8)
+	require.Equal(t, service.GachaWin{CardID: 51, Rarity: "UR"}, wins[0])
 	// 用户先花掉一部分
 	_, err = client.ExecContext(ctx, `UPDATE users SET balance = 0.5 WHERE id = $1`, u.ID)
 	require.NoError(t, err)
@@ -248,6 +253,9 @@ func TestGachaRepository_RefundClawbackRevokesTicketsDrawsAndVoucher(t *testing.
 	require.InDelta(t, 1.8, cb.RewardRevoked, 1e-9)
 	require.InDelta(t, 1.8, cb.BalanceDeducted, 1e-9, "全额扣回，余额不够扣成负数")
 	require.Equal(t, 1, cb.VouchersRevoked)
+	wins, err = feed.RecentWins(ctx)
+	require.NoError(t, err)
+	require.Empty(t, wins, "refund on a separate repository must take effect before cache expiry")
 	require.InDelta(t, -1.3, querySingleFloat(t, ctx, client, `SELECT balance FROM users WHERE id = $1`, u.ID), 1e-9)
 
 	// 兑换码那一行被后台删了也照样能收回（幂等键用的是兑换码字符串）
@@ -316,6 +324,19 @@ VALUES ($1, $2, $3, $4, NOW(), NOW())`, u.ID, fmt.Sprintf("GT%d", u.ID), inviter
 	st, err := repo.GetUserStatus(ctx, inviter.ID, time.Now(), in.DayStart)
 	require.NoError(t, err)
 	require.Equal(t, 2, st.InviteTickets)
+	require.Equal(t, 2, st.InviteRegisterToday)
+	_, err = client.ExecContext(ctx, `INSERT INTO user_affiliates (user_id,aff_code,trial_grant_paused) VALUES ($1,$2,true)`, inviter.ID, fmt.Sprintf("PA%d", inviter.ID))
+	require.NoError(t, err)
+	_, err = client.ExecContext(ctx, `UPDATE gacha_ticket_grants SET status='revoked' WHERE user_id=$1 AND source='invite'`, inviter.ID)
+	require.NoError(t, err)
+	st, err = repo.GetUserStatus(ctx, inviter.ID, time.Now(), in.DayStart)
+	require.NoError(t, err)
+	require.True(t, st.InviteRegisterPaused)
+	require.Zero(t, st.InviteTickets)
+	require.Equal(t, 2, st.InviteRegisterToday, "the grant cap counts issued quantities, even revoked ones")
+	st, err = repo.GetUserStatus(ctx, inviter.ID, time.Now(), in.DayStart.AddDate(0, 0, 1))
+	require.NoError(t, err)
+	require.Zero(t, st.InviteRegisterToday)
 }
 
 func TestGachaRepository_InviteTicketSameNetworkLimit(t *testing.T) {
@@ -695,4 +716,40 @@ func TestGachaRepository_DrawDuringTopUp(t *testing.T) {
 	require.NoError(t, <-done)
 	require.InDelta(t, 103.3, querySingleFloat(t, ctx, client, "SELECT balance FROM users WHERE id = $1", u.ID), 1e-9)
 	require.Equal(t, 2, querySingleInt(t, ctx, client, "SELECT SUM(remaining) FROM gacha_ticket_grants WHERE user_id = $1", u.ID))
+}
+
+func TestGachaRepository_RecentWins(t *testing.T) {
+	ctx := t.Context()
+	client := testEntClient(t)
+	repo := NewGachaRepository(client)
+	user := mustCreateGachaUser(t, "feed", 0)
+	second := mustCreateGachaUser(t, "second", 0)
+	draw := func(uid int64, card int, rarity string, reward float64, converted bool, age int) int64 {
+		var id int64
+		err := integrationDB.QueryRowContext(ctx, `INSERT INTO gacha_draws(user_id,batch_id,pool,card_id,rarity,reward_amount,ur_converted,draw_day,created_at)
+  VALUES ($1,'private','ten',$2,$3,$4,$5,CURRENT_DATE,NOW()-$6*interval '1 minute') RETURNING id`, uid, card, rarity, reward, converted, age).Scan(&id)
+		require.NoError(t, err)
+		return id
+	}
+	draw(user.ID, 51, "UR", 16.5, true, 6)
+	draw(user.ID, 51, "UR", 0, false, 5) // missing voucher
+	draw(user.ID, 50, "SSR", 5, false, 8*24*60)
+	draw(user.ID, 1, "N", 0, false, 1)
+	draw(second.ID, 49, "SSR", 6, false, 3)
+	v := draw(second.ID, 51, "UR", 0, false, 4)
+	_, err := client.ExecContext(ctx, `INSERT INTO gacha_ur_vouchers (user_id,draw_id,issue_month,note) VALUES ($1,$2,'2026-01','private')`, second.ID, v)
+	require.NoError(t, err)
+	draw(user.ID, 9, "N", 0.1, false, 0)
+	wins, err := repo.RecentWins(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []service.GachaWin{
+		{CardID: 49, Rarity: "SSR", Reward: 6}, {CardID: 51, Rarity: "UR"},
+		{CardID: 51, Rarity: "UR", Reward: 16.5, URConverted: true}, {CardID: 9, Rarity: "N", Reward: 0.1},
+	}, wins)
+	_, err = client.ExecContext(ctx, `UPDATE gacha_ur_vouchers SET status='revoked' WHERE draw_id=$1`, v)
+	require.NoError(t, err)
+	wins, err = repo.RecentWins(ctx)
+	require.NoError(t, err)
+	require.Len(t, wins, 3)
+	require.True(t, wins[1].URConverted)
 }

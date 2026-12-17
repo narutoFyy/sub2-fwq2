@@ -250,7 +250,9 @@ func TestGachaInviteTicketFollowsTrialRiskControl(t *testing.T) {
 
 func TestGachaStatusExposesInviteRules(t *testing.T) {
 	cfg := enabledGachaConfig()
-	svc, repo, _ := newTestGachaService(t, &cfg)
+	svc, repo, settings := newTestGachaService(t, &cfg)
+	settings.values[SettingKeyAffiliateEnabled] = "true"
+	settings.values[SettingKeyRegistrationEnabled] = "true"
 	repo.status = &GachaUserStatusData{InviteTickets: 7}
 	st, err := svc.Status(context.Background(), 1)
 	require.NoError(t, err)
@@ -447,4 +449,40 @@ func TestGachaFeishuLogsOmitWebhook(t *testing.T) {
 		require.NotContains(t, logs.String(), "/open-apis/bot/v2/hook/")
 		require.NotContains(t, logs.String(), "secret")
 	}
+}
+
+func TestGachaPromotionGates(t *testing.T) {
+	cfg := enabledGachaConfig()
+	cfg.InviteDailyCap = 4
+	cfg.InvitePaidThreshold = 12.75
+	svc, repo, settings := newTestGachaService(t, &cfg)
+	repo.status = &GachaUserStatusData{InviteRegisterToday: 3, TicketsAvailable: 6}
+	for _, flags := range [][2]string{{"", "true"}, {"true", "false"}, {"false", "true"}, {"true", "true"}} {
+		settings.values[SettingKeyAffiliateEnabled] = flags[0]
+		settings.values[SettingKeyRegistrationEnabled] = flags[1]
+		st, err := svc.Status(t.Context(), 1)
+		require.NoError(t, err)
+		require.Equal(t, flags[0] == "true" && flags[1] == "true", st.Rules.InviteEnabled)
+		require.Equal(t, 4, st.Rules.InviteDailyCap)
+		require.Equal(t, 3, st.InviteRegisterToday)
+		require.Equal(t, 12.75, st.Rules.InvitePaidThreshold)
+		require.Equal(t, 6, st.TicketsAvailable)
+	}
+	cfg.InviteRegisterTickets, cfg.InvitePaidTickets = 0, 0
+	require.False(t, publicGachaRules(cfg).InviteEnabled)
+	cfg.InvitePaidTickets = 2
+	require.True(t, publicGachaRules(cfg).InviteEnabled)
+	cfg.InviteTicketEnabled = false
+	require.False(t, publicGachaRules(cfg).InviteEnabled)
+	cfg.Enabled = false
+	svc, _, _ = newTestGachaService(t, &cfg)
+	wins, err := svc.RecentWins(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, wins)
+}
+
+func TestGachaWinWireFields(t *testing.T) {
+	raw, err := json.Marshal(GachaWin{CardID: 51, Rarity: "UR", Reward: 12.5, URConverted: true})
+	require.NoError(t, err)
+	require.JSONEq(t, `{"card_id":51,"rarity":"UR","reward":12.5,"ur_converted":true}`, string(raw))
 }

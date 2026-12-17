@@ -3,6 +3,7 @@
  */
 
 import { apiClient } from './client'
+import { useAuthStore } from '@/stores/auth'
 import { getAffiliateDetail } from './user'
 import type { PaginatedResponse } from '@/types'
 import type { GachaRarity } from '@/features/gacha/catalog'
@@ -25,6 +26,7 @@ export interface GachaPublicPools {
 }
 
 export interface GachaDrawRecord {
+  user_id?: number
   id: number
   batch_id: string
   pool: GachaDrawMode
@@ -40,7 +42,11 @@ export interface GachaDrawRecord {
   created_at: string
 }
 
+export type GachaWin = Pick<GachaDrawRecord, 'card_id' | 'rarity' | 'reward' | 'ur_converted'>
+
 export interface GachaStatus {
+  invite_register_today?: number
+  invite_register_paused?: boolean
   enabled: boolean
   free_eligible: boolean
   free_min_recharge_30d: number
@@ -77,6 +83,7 @@ export interface GachaPublicRules {
   tickets_per_user_month_cap: number
   ticket_validity_days: number
   invite_enabled: boolean
+  invite_daily_cap?: number
   invite_register_tickets: number
   invite_paid_threshold: number
   invite_paid_tickets: number
@@ -138,6 +145,7 @@ export interface GachaInvitePage extends PaginatedResponse<GachaInviteRecord> {
 
 export interface GachaApi {
   getStatus(): Promise<GachaStatus>
+  getRecentWins(): Promise<GachaWin[]>
   draw(mode: GachaDrawMode): Promise<GachaDrawResult>
   getHistory(page?: number, pageSize?: number): Promise<PaginatedResponse<GachaDrawRecord>>
   getCollection(): Promise<GachaCollectionItem[]>
@@ -153,6 +161,11 @@ export interface GachaApi {
 
 export async function getStatus(): Promise<GachaStatus> {
   const { data } = await apiClient.get<GachaStatus>('/gacha/status')
+  return data
+}
+
+export async function getRecentWins(): Promise<GachaWin[]> {
+  const { data } = await apiClient.get<GachaWin[]>('/gacha/recent-wins', { timeout: 5000 })
   return data
 }
 
@@ -196,13 +209,19 @@ export function inviteAvailable(): boolean {
 }
 
 export async function getInviteLink(): Promise<string> {
+  const auth = useAuthStore()
+  const owner = auth.user?.id
+  if (!owner || !inviteAvailable()) throw new Error('invite unavailable')
   const detail = await getAffiliateDetail({ page: 1, page_size: 1 })
-  if (!detail?.aff_code) throw new Error('no invite code')
+  if (detail?.user_id !== owner || owner !== auth.user?.id || !inviteAvailable() || !detail.aff_code?.trim()) {
+    throw new Error('invite unavailable')
+  }
   return buildInviteLink(detail.aff_code)
 }
 
 export const gachaAPI: GachaApi = {
   getStatus,
+  getRecentWins,
   draw,
   getHistory,
   getCollection,

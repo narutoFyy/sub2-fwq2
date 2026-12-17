@@ -9,10 +9,11 @@
       </p>
     </section>
 
-    <!-- 怎么获得抽卡机会（没券时气泡点开的弹层）：邀请好友放最前面 -->
+    <!-- 怎么获得抽卡机会：邀请好友放最前面 -->
     <section v-else class="flex flex-col">
-      <div v-if="inviteRows.length" class="invite-box" data-testid="gacha-guide-invite">
+      <div v-if="terms" class="invite-box" data-testid="gacha-guide-invite">
         <p class="text-sm font-medium text-gray-900 dark:text-white">{{ t('gacha.guide.inviteHead') }}</p>
+        <p v-if="terms.limit" class="mt-1 text-xs text-gray-500 dark:text-dark-300">{{ terms.limit }}</p>
         <ul class="mt-2 space-y-1.5 text-sm">
           <li v-for="row in inviteRows" :key="row.key" class="flex items-start gap-2.5">
             <span class="mt-px shrink-0 whitespace-nowrap rounded-md bg-amber-100 px-1.5 py-px text-xs font-semibold tabular-nums text-amber-700 dark:bg-amber-400/10 dark:text-amber-300">
@@ -26,6 +27,7 @@
         </ul>
         <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
           <button
+            v-if="terms.canInvite"
             type="button"
             class="btn btn-primary btn-sm flex-1 justify-center sm:flex-none"
             :disabled="copying"
@@ -68,14 +70,15 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import RewardLadder from './RewardLadder.vue'
+import type { InviteTerms } from './useInviteTerms'
 import { useInviteCopy } from './useInviteCopy'
 import { formatTicketTiers, yuan } from '../useGacha'
 import type { GachaStatus } from '@/api/gacha'
 
-const props = defineProps<{ status: GachaStatus; inviteOn: boolean; part: 'reward' | 'earn' }>()
+const props = defineProps<{ status: GachaStatus; terms: InviteTerms; part: 'reward' | 'earn' }>()
 const emit = defineEmits<{ 'show-invites': [] }>()
 const { t } = useI18n()
-const { copying, copyLink } = useInviteCopy()
+const { copying, copyLink } = useInviteCopy(() => !!props.terms?.canInvite)
 
 const earned = computed(() => props.status.invite_tickets ?? 0)
 
@@ -90,19 +93,20 @@ const earnRows = computed<EarnRow[]>(() => {
   const s = props.status
   const r = s.rules
   const rows: EarnRow[] = []
-  if (props.inviteOn && r && r.invite_register_tickets > 0) {
+  if (props.terms && props.terms.register > 0) {
     rows.push({
       key: 'invite-register',
-      gain: t('gacha.invite.gain', { n: r.invite_register_tickets }),
-      title: t('gacha.guide.inviteRegister'),
-      sub: t('gacha.invite.unlimited')
+      gain: t('gacha.invite.gain', { n: props.terms.register }),
+      title: t('gacha.guide.inviteRegister')
     })
   }
-  if (props.inviteOn && r && r.invite_paid_tickets > 0) {
+  if (props.terms && r && r.invite_paid_tickets > 0) {
     rows.push({
       key: 'invite-paid',
       gain: t('gacha.invite.gain', { n: r.invite_paid_tickets }),
-      title: t('gacha.guide.invitePaid', { min: yuan(r.invite_paid_threshold) })
+      title: r.invite_paid_threshold > 0
+        ? t('gacha.guide.invitePaid', { min: yuan(r.invite_paid_threshold) })
+        : t('gacha.progress.topUp')
     })
   }
   rows.push({

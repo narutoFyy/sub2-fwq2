@@ -5,21 +5,17 @@
       <div class="min-w-0 flex-1">
         <p class="text-sm font-medium text-gray-900 dark:text-white">{{ t('gacha.inviteTab.lead') }}</p>
         <p class="mt-1 text-xs text-gray-600 dark:text-dark-300">
-          <template v-if="rules && rules.invite_register_tickets > 0">
-            {{ t('gacha.inviteTab.ruleRegister', { n: rules.invite_register_tickets }) }}
-          </template>
-          <template v-if="rules && rules.invite_paid_tickets > 0">
-            {{ t('gacha.inviteTab.rulePaid', { min: yuan(rules.invite_paid_threshold), n: rules.invite_paid_tickets }) }}
-          </template>
+          {{ terms.lines.join(' · ') }}
+          <span v-if="terms.limit" class="block">{{ terms.limit }}</span>
         </p>
       </div>
-      <button type="button" class="btn btn-primary btn-sm shrink-0" :disabled="copying" @click="copyLink">
+      <button v-if="terms.canInvite" type="button" class="btn btn-primary btn-sm shrink-0" :disabled="copying" @click="copyLink">
         <Icon name="copy" size="sm" />
         <span>{{ t('gacha.invite.copy') }}</span>
       </button>
     </div>
 
-    <dl class="mt-4 grid grid-cols-3 gap-2 text-center">
+    <dl class="mt-4 grid gap-2 text-center" :class="stats.length === 3 ? 'grid-cols-3' : 'grid-cols-2'">
       <div v-for="stat in stats" :key="stat.key" class="rounded-lg bg-gray-50 px-2 py-2.5 dark:bg-dark-800">
         <dd class="text-lg font-semibold tabular-nums text-gray-900 dark:text-white">{{ stat.value }}</dd>
         <dt class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">{{ stat.label }}</dt>
@@ -57,14 +53,15 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { useGachaApi, yuan } from '../useGacha'
+import type { InviteTerms } from './useInviteTerms'
 import { useInviteCopy } from './useInviteCopy'
 import type { GachaInviteGrantStatus, GachaInviteRecord, GachaInviteSummary, GachaPublicRules } from '@/api/gacha'
 
-const props = defineProps<{ rules?: GachaPublicRules | null }>()
-const rules = computed(() => props.rules ?? null)
+const props = defineProps<{ rules: GachaPublicRules; terms: NonNullable<InviteTerms> }>()
+const rules = computed(() => props.rules)
 const { t } = useI18n()
 const api = useGachaApi()
-const { copying, copyLink } = useInviteCopy()
+const { copying, copyLink } = useInviteCopy(() => !!props.terms?.canInvite)
 
 const items = ref<GachaInviteRecord[]>([])
 const total = ref(0)
@@ -74,11 +71,11 @@ const summary = ref<GachaInviteSummary>({ invited: 0, paid_reached: 0, tickets: 
 
 const stats = computed(() => [
   { key: 'invited', value: summary.value.invited, label: t('gacha.inviteTab.statInvited') },
-  {
+  ...(rules.value.invite_paid_tickets > 0 && rules.value.invite_paid_threshold > 0 ? [{
     key: 'paid',
     value: summary.value.paid_reached,
-    label: t('gacha.inviteTab.statPaid', { min: yuan(rules.value?.invite_paid_threshold ?? 10) })
-  },
+    label: t('gacha.inviteTab.statPaid', { min: yuan(rules.value.invite_paid_threshold) })
+  }] : []),
   { key: 'tickets', value: summary.value.tickets, label: t('gacha.inviteTab.statTickets') }
 ])
 
@@ -95,10 +92,11 @@ function registerLabel(item: GachaInviteRecord) {
 }
 
 function paidLabel(item: GachaInviteRecord) {
-  const min = yuan(rules.value?.invite_paid_threshold ?? 10)
+  const min = yuan(rules.value.invite_paid_threshold)
   if (item.paid_status === 'granted') return t('gacha.inviteTab.paidGranted', { n: item.paid_tickets })
   if (item.paid_status === 'revoked') return t('gacha.inviteTab.revoked')
-  if (item.paid_status === 'pending') return t('gacha.inviteTab.paidPending', { min })
+  if (item.paid_status === 'pending') return rules.value.invite_paid_threshold > 0
+    ? t('gacha.inviteTab.paidPending', { min }) : t('gacha.progress.awaitingPayment')
   return t('gacha.inviteTab.paidNone')
 }
 

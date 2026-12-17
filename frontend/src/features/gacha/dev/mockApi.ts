@@ -252,6 +252,9 @@ export function createMockGachaApi(): MockGachaApi {
     getCollection() {
       return delay([...owned.values()], 150)
     },
+    async getRecentWins() {
+      return history.slice(0, 8).map(({ card_id, rarity, reward, ur_converted }) => ({ card_id, rarity, reward, ur_converted }))
+    },
     getTickets(page = 1, pageSize = 20) {
       return delay({ items: grants.slice((page - 1) * pageSize, page * pageSize), total: grants.length, page, page_size: pageSize, pages: 1 }, 150)
     },

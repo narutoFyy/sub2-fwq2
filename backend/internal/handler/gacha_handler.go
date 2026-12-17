@@ -36,6 +36,21 @@ func (h *GachaHandler) Status(c *gin.Context) {
 	response.Success(c, status)
 }
 
+// RecentWins GET /api/v1/gacha/recent-wins
+func (h *GachaHandler) RecentWins(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	if _, ok := middleware2.GetAuthSubjectFromContext(c); !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	wins, err := h.gachaService.RecentWins(c.Request.Context())
+	if err != nil {
+		response.Success(c, []service.GachaWin{})
+		return
+	}
+	response.Success(c, wins)
+}
+
 // Draw POST /api/v1/gacha/draw
 func (h *GachaHandler) Draw(c *gin.Context) {
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)

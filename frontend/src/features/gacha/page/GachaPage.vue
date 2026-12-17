@@ -26,6 +26,7 @@
             <h2 class="stage__name">{{ localizedCardName(single.card, locale) }}</h2>
             <p class="stage__reward">{{ singleNote }}</p>
             <div class="stage__actions">
+              <button type="button" class="g-btn" @click="sharing = true">{{ t('gacha.share.open') }}</button>
               <button type="button" class="g-btn" @click="collect">{{ t('gacha.result.close') }}</button>
               <button v-if="againMode" type="button" class="g-btn g-btn--primary" @click="startDraw(againMode)">
                 {{ t('gacha.result.again') }}
@@ -36,29 +37,22 @@
 
           <template v-else-if="status">
             <div class="stage__stats">
-              <p class="stage__tickets">
-                {{ t('gacha.stage.tickets', status.tickets_available) }}
-                <span v-if="expiringSoon" class="stage__muted">· {{ expiringSoon }}</span>
-                <button v-if="status.enabled && !ticketsOut" type="button" class="stage__earn-link" @click="earnOpen = true">
-                  {{ t('gacha.guide.earnLink') }}
-                </button>
-              </p>
-              <div class="stage__pity" :title="pityLabel">
-                <span class="stage__pity-bar"><span :style="{ width: `${pityPercent}%` }" /></span>
-                <span class="stage__muted">{{ pityLabel }}</span>
+              <TenProgress v-if="status.enabled" :tickets="status.tickets_available" :terms="terms" />
+              <div class="stage__details">
+                <p class="stage__tickets">
+                  <template v-if="!status.enabled">{{ t('gacha.stage.tickets', status.tickets_available) }}</template>
+                  <span v-if="expiringSoon" class="stage__muted">{{ expiringSoon }}</span>
+                  <button v-if="status.enabled" type="button" class="stage__earn-link" @click="earnOpen = true">
+                    {{ t('gacha.guide.earnLink') }}
+                  </button>
+                </p>
+                <div class="stage__pity" :title="pityLabel">
+                  <span class="stage__pity-bar"><span :style="{ width: `${pityPercent}%` }" /></span>
+                  <span class="stage__muted">{{ pityLabel }}</span>
+                </div>
               </div>
             </div>
 
-            <!-- 券和免费次数都用完时，冒一个小气泡引导去看拿券途径 -->
-            <button
-              v-if="ticketsOut"
-              type="button"
-              class="earn-bubble"
-              data-testid="gacha-earn-bubble"
-              @click="earnOpen = true"
-            >
-              {{ inviteOn ? t('gacha.guide.earnBubbleInvite') : t('gacha.guide.earnBubble') }}
-            </button>
             <div class="stage__actions stage__summons">
               <SummonButton
                 mode="free"
@@ -96,14 +90,15 @@
           <p v-else class="stage__muted">{{ loadFailed ? t('gacha.errors.loadFailed') : '' }}</p>
         </div>
       </div>
+      <RecentWins v-if="status?.enabled" />
     </section>
 
-    <!-- 两件事：抽卡能拿到什么（左上角「查看奖池」）、怎么获得抽卡机会（没券时的气泡；邀请拿券是裂变主入口） -->
+    <!-- 奖池及拿券说明 -->
     <BaseDialog :show="poolOpen && !!status" :title="t('gacha.guide.poolTitle')" width="narrow" close-on-click-outside @close="poolOpen = false">
-      <GachaGuide v-if="status" part="reward" :status="status" :invite-on="inviteOn" />
+      <GachaGuide v-if="status" part="reward" :status="status" :terms="terms" />
     </BaseDialog>
     <BaseDialog :show="earnOpen && !!status" :title="t('gacha.guide.earnDialogTitle')" width="narrow" close-on-click-outside @close="earnOpen = false">
-      <GachaGuide v-if="status" part="earn" :status="status" :invite-on="inviteOn" @show-invites="showInvites" />
+      <GachaGuide v-if="status" part="earn" :status="status" :terms="terms" @show-invites="showInvites" />
     </BaseDialog>
 
     <!-- 卡册 / 记录 / 券 / 规则 -->
@@ -129,8 +124,8 @@
       <CardBook v-if="activeTab === 'book'" :items="collection" @view="viewCard = $event" />
       <DrawHistory v-else-if="activeTab === 'history'" ref="historyRef" />
       <TicketList v-else-if="activeTab === 'tickets'" ref="ticketsRef" />
-      <InviteList v-else-if="activeTab === 'invites'" ref="invitesRef" :rules="status?.rules" />
-      <RulesPanel v-else-if="status" :status="status" :invite-available="inviteAvailable" />
+      <InviteList v-else-if="activeTab === 'invites' && terms && status?.rules" ref="invitesRef" :rules="status.rules" :terms="terms" />
+      <RulesPanel v-else-if="status" :status="status" :terms="terms" />
     </section>
 
     <!-- 演出 -->
@@ -170,8 +165,16 @@
       :cards="tenResult.cards"
       :total-reward="tenResult.total_reward"
       :can-again="(status?.tickets_available ?? 0) >= 10"
+      @share="sharing = true"
       @close="closeBoard"
       @again="againTen"
+    />
+
+    <ShareDialog
+      v-if="sharing && resultCards.length"
+      :cards="resultCards"
+      :invite="!!terms?.canInvite"
+      @close="sharing = false"
     />
 
     <CardViewer v-if="viewCard" :card="viewCard" @close="viewCard = null" />
@@ -184,6 +187,10 @@ import { useI18n } from 'vue-i18n'
 import HoloCard from '../components/HoloCard.vue'
 import UrReveal from '../components/UrReveal.vue'
 import SummonFx from '../fx/SummonFx.vue'
+import TenProgress from './TenProgress.vue'
+import RecentWins from './RecentWins.vue'
+import ShareDialog from './ShareDialog.vue'
+import { useInviteTerms } from './useInviteTerms'
 import TenPullReveal from './TenPullReveal.vue'
 import CardBook from './CardBook.vue'
 import DrawHistory from './DrawHistory.vue'
@@ -198,7 +205,7 @@ import CardViewer from './CardViewer.vue'
 import { localizedCardName, CARD_BACK_URL, GACHA_CARD_TOTAL, cardImageUrl, cardThumbUrl, type GachaCard } from '../catalog'
 import { loadImage } from '../holo/renderer'
 import { RARITY_TIER } from '../fx/glkit'
-import { cardById, formatReward, useGachaApi, useGachaStatus } from '../useGacha'
+import { cardById, currentUserId, formatReward, useGachaApi, useGachaStatus } from '../useGacha'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import type { GachaCollectionItem, GachaDrawMode, GachaDrawRecord, GachaDrawResult } from '@/api/gacha'
@@ -227,18 +234,22 @@ const invitesRef = ref<InstanceType<typeof InviteList> | null>(null)
 const fx = ref<{ key: number; kind: 'summon' | 'ur'; tier: number; front: string } | null>(null)
 const skipped = ref(false)
 const single = ref<{ record: GachaDrawRecord; card: GachaCard } | null>(null)
-const lastMode = ref<GachaDrawMode>('single')
 const tenResult = ref<GachaDrawResult | null>(null)
 const collection = ref<GachaCollectionItem[]>([])
 const viewCard = ref<GachaCard | null>(null)
 const activeTab = ref<TabKey>('book')
 let fxSeq = 0
 
-const inviteAvailable = api.inviteAvailable()
-const inviteOn = computed(() => {
-  const s = status.value
-  return inviteAvailable && !!s?.enabled && !!s.rules?.invite_enabled
+const terms = useInviteTerms(() => status.value, () => api.inviteAvailable())
+const sharing = ref(false)
+const resultCards = computed(() => {
+  if (phase.value === 'ten') return tenResult.value?.cards ?? []
+  return phase.value === 'result' && single.value ? [single.value.record] : []
 })
+watch(terms, (value) => {
+  if (!value && activeTab.value === 'invites') activeTab.value = 'book'
+})
+let disposed = false
 
 const busy = computed(() => phase.value === 'requesting' || phase.value === 'summoning')
 /** 演出和十连牌桌打开时三颗唤星按钮停帧，不和演出抢 GPU */
@@ -251,8 +262,6 @@ const canFree = computed(() => {
 })
 const canSingle = computed(() => !!status.value?.enabled && status.value.tickets_available >= 1)
 const canTen = computed(() => !!status.value?.enabled && status.value.tickets_available >= 10)
-/** 券用完、今天也没有免费抽可用：这时冒气泡引导拿券 */
-const ticketsOut = computed(() => !!status.value?.enabled && status.value.tickets_available < 1 && !canFree.value)
 const poolOpen = ref(false)
 const earnOpen = ref(false)
 const tabsEl = ref<HTMLElement | null>(null)
@@ -262,7 +271,8 @@ function showInvites() {
   earnOpen.value = false
   activeTab.value = 'invites'
   // 等弹层关掉、页面解除滚动锁定后再滚
-  window.setTimeout(() => tabsEl.value?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 260)
+  const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  window.setTimeout(() => tabsEl.value?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' }), 260)
 }
 
 const againMode = computed<GachaDrawMode | null>(() => (canSingle.value ? 'single' : null))
@@ -323,7 +333,7 @@ const tabs = computed<Array<{ key: TabKey; label: string }>>(() => [
   },
   { key: 'history', label: t('gacha.tabs.history') },
   { key: 'tickets', label: t('gacha.tabs.tickets') },
-  ...(inviteOn.value ? [{ key: 'invites' as const, label: t('gacha.tabs.invites') }] : []),
+  ...(terms.value ? [{ key: 'invites' as const, label: t('gacha.tabs.invites') }] : []),
   { key: 'odds', label: t('gacha.tabs.odds') }
 ])
 
@@ -338,10 +348,11 @@ function preload(urls: string[]) {
 const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
 
 async function startDraw(mode: GachaDrawMode) {
-  if (busy.value) return
+  if (busy.value || sharing.value) return
+  const owner = currentUserId()
+  const stale = () => disposed || currentUserId() !== owner
   const wasResult = phase.value === 'result'
   phase.value = 'requesting'
-  lastMode.value = mode
   // 从结果页再抽：先把卡翻回背面，和请求并行
   let flipBack: Promise<unknown> = Promise.resolve()
   if (wasResult) {
@@ -351,8 +362,11 @@ async function startDraw(mode: GachaDrawMode) {
   let res: GachaDrawResult
   try {
     const [drawn] = await Promise.all([api.draw(mode), flipBack])
+    if (stale()) return
+    if (drawn.cards.some((c) => c.user_id != null && c.user_id !== owner)) throw new Error(t('gacha.errors.drawFailed'))
     res = drawn
   } catch (err) {
+    if (stale()) return
     appStore.showError(extractApiErrorMessage(err, t('gacha.errors.drawFailed')))
     phase.value = 'idle'
     stageFlipped.value = true
@@ -373,6 +387,7 @@ async function startDraw(mode: GachaDrawMode) {
   skipped.value = false
   if (mode === 'ten') {
     await preload(res.cards.flatMap((c) => [cardImageUrl(cardById(c.card_id).id), cardThumbUrl(cardById(c.card_id).id)]))
+    if (stale()) return
     tenResult.value = res
     phase.value = 'ten'
     void refreshAfterDraw()
@@ -383,6 +398,7 @@ async function startDraw(mode: GachaDrawMode) {
     single.value = { record, card }
     const front = cardImageUrl(card.id)
     await preload([front])
+    if (stale()) return
     deckCard.value = card
     stageFlipped.value = false
     cardHidden.value = true
@@ -447,19 +463,19 @@ async function refreshAfterDraw() {
   invitesRef.value?.reload()
 }
 
-// 页面开着跨过北京时间零点、或者切回这个标签页时重新拉状态，免费抽按时恢复
+// 按最近的券过期时间和北京时间零点刷新，也覆盖切回标签页的场景。
 let resetTimer: number | undefined
 function refreshIfIdle() {
-  if (phase.value === 'idle' && !document.hidden) void load(true)
+  if (!busy.value && !document.hidden) void load(true)
 }
 function onVisibility() {
   if (!document.hidden) refreshIfIdle()
 }
 watch(
-  () => status.value?.next_reset_at,
-  (at) => {
+  [() => status.value?.next_reset_at, () => status.value?.next_expiry_at],
+  (dates) => {
     window.clearTimeout(resetTimer)
-    const ms = at ? new Date(at).getTime() - Date.now() : NaN
+    const ms = Math.min(...dates.map((at) => at ? new Date(at).getTime() - Date.now() : NaN).filter((n) => n > 0))
     if (Number.isFinite(ms) && ms > 0 && ms < 26 * 3600 * 1000) {
       resetTimer = window.setTimeout(refreshIfIdle, ms + 2000)
     }
@@ -467,6 +483,7 @@ watch(
   { immediate: true }
 )
 onBeforeUnmount(() => {
+  disposed = true
   window.clearTimeout(resetTimer)
   document.removeEventListener('visibilitychange', onVisibility)
 })
@@ -474,6 +491,7 @@ onBeforeUnmount(() => {
 onMounted(async () => {
   document.addEventListener('visibilitychange', onVisibility)
   const s = await load(true)
+  if (disposed) return
   loadFailed.value = !s
   void loadCollection()
   // 进过抽卡页就不再在顶部弹“上线啦”的气泡
@@ -498,13 +516,14 @@ onMounted(async () => {
 
 .stage__table {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
-  gap: 26px;
-  padding: 40px 20px 32px;
+  gap: 20px;
+  padding: 30px 20px 24px;
 }
 
 .stage__card {
-  width: min(290px, 64vw);
+  width: min(246px, 51vw, max(178px, 26vh));
 }
 
 .stage__card.is-hidden {
@@ -513,6 +532,7 @@ onMounted(async () => {
 
 .stage__panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   gap: 14px;
   width: 100%;
@@ -523,9 +543,18 @@ onMounted(async () => {
 
 .stage__stats {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   gap: 10px;
   width: 100%;
+}
+
+.stage__details {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px 18px;
 }
 
 .stage__tickets {
@@ -602,51 +631,6 @@ onMounted(async () => {
 }
 .stage__earn-link:hover {
   color: #f0d49a;
-}
-
-/* 没券时的小气泡：浮在按钮上方，轻轻上下浮动 */
-.earn-bubble {
-  position: relative;
-  justify-self: center;
-  margin: 2px auto -4px;
-  padding: 7px 13px;
-  border-radius: 10px;
-  background: #f3e6cc;
-  color: #1a160f;
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
-  box-shadow: 0 8px 22px -8px rgba(0, 0, 0, 0.7);
-  animation: earn-bubble-float 2.6s ease-in-out infinite;
-}
-.earn-bubble::after {
-  content: '';
-  position: absolute;
-  top: 100%;
-  left: 50%;
-  border: 6px solid transparent;
-  border-top-color: #f3e6cc;
-  transform: translateX(-50%);
-}
-.earn-bubble:hover {
-  background: #fff3da;
-}
-.earn-bubble:hover::after {
-  border-top-color: #fff3da;
-}
-@keyframes earn-bubble-float {
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-3px);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .earn-bubble {
-    animation: none;
-  }
 }
 
 .stage__reason {

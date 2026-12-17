@@ -57,6 +57,7 @@
             {{ t('gacha.result.revealAll') }}
           </button>
           <template v-else>
+            <button type="button" class="g-btn" @click="emit('share')">{{ t('gacha.share.open') }}</button>
             <button type="button" class="g-btn" @click="emit('close')">{{ t('gacha.result.close') }}</button>
             <button v-if="canAgain" type="button" class="g-btn g-btn--primary" @click="emit('again')">
               {{ t('gacha.result.tenAgain') }}
@@ -118,7 +119,7 @@ const props = defineProps<{
   canAgain: boolean
 }>()
 
-const emit = defineEmits<{ (e: 'close'): void; (e: 'again'): void }>()
+const emit = defineEmits<{ (e: 'share'): void; (e: 'close'): void; (e: 'again'): void }>()
 const { t } = useI18n()
 
 interface Item {
@@ -567,6 +568,8 @@ onBeforeUnmount(() => {
 
 .tb__actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 10px;
 }
 

@@ -21,6 +21,14 @@ import (
 
 // ---------- 仓储层数据结构 ----------
 
+// GachaWin is intentionally anonymous. Never serialize a draw record in the feed.
+type GachaWin struct {
+	CardID      int     `json:"card_id"`
+	Rarity      string  `json:"rarity"`
+	Reward      float64 `json:"reward"`
+	URConverted bool    `json:"ur_converted"`
+}
+
 type GachaDrawRecord struct {
 	ID            int64     `json:"id"`
 	UserID        int64     `json:"user_id"`
@@ -114,7 +122,9 @@ type GachaUserStatusData struct {
 	FreeBudgetUsed   float64
 	CollectedCards   int
 	// InviteTickets 靠邀请好友（注册 + 充值）累计拿到、未作废的券数。
-	InviteTickets int
+	InviteTickets        int
+	InviteRegisterToday  int
+	InviteRegisterPaused bool
 }
 
 type GachaDrawInput struct {
@@ -195,6 +205,7 @@ type GachaOverview struct {
 }
 
 type GachaRepository interface {
+	RecentWins(ctx context.Context) ([]GachaWin, error)
 	Draw(ctx context.Context, in GachaDrawInput, planner func(GachaDrawSnapshot) (*GachaDrawPlan, error)) (*GachaDrawCommitted, error)
 	GetUserStatus(ctx context.Context, userID int64, now, dayStart time.Time) (*GachaUserStatusData, error)
 	ListUserDraws(ctx context.Context, userID int64, page, pageSize int) ([]GachaDrawRecord, int64, error)
@@ -244,27 +255,29 @@ type GachaPublicPools struct {
 }
 
 type GachaStatus struct {
-	Enabled             bool             `json:"enabled"`
-	FreeEligible        bool             `json:"free_eligible"`
-	FreeMinRecharge30d  float64          `json:"free_min_recharge_30d"`
-	Recharge30d         float64          `json:"recharge_30d"`
-	FreeDrawnToday      bool             `json:"free_drawn_today"`
-	FreeBudgetExhausted bool             `json:"free_budget_exhausted"`
-	TodayFree           *GachaDrawRecord `json:"today_free,omitempty"`
-	TicketsAvailable    int              `json:"tickets_available"`
-	NextExpiryAt        *time.Time       `json:"next_expiry_at,omitempty"`
-	NextExpiryCount     int              `json:"next_expiry_count"`
-	PityCount           int              `json:"pity_count"`
-	PityThreshold       int              `json:"pity_threshold"`
-	URFallbackAmount    float64          `json:"ur_fallback_amount"`
-	TotalDraws          int              `json:"total_draws"`
-	CollectedCards      int              `json:"collected_cards"`
-	TotalCards          int              `json:"total_cards"`
-	IntroDismissed      bool             `json:"intro_dismissed"`
-	NextResetAt         time.Time        `json:"next_reset_at"`
-	Pools               GachaPublicPools `json:"pools"`
-	Rules               GachaPublicRules `json:"rules"`
-	InviteTickets       int              `json:"invite_tickets"`
+	Enabled              bool             `json:"enabled"`
+	FreeEligible         bool             `json:"free_eligible"`
+	FreeMinRecharge30d   float64          `json:"free_min_recharge_30d"`
+	Recharge30d          float64          `json:"recharge_30d"`
+	FreeDrawnToday       bool             `json:"free_drawn_today"`
+	FreeBudgetExhausted  bool             `json:"free_budget_exhausted"`
+	TodayFree            *GachaDrawRecord `json:"today_free,omitempty"`
+	TicketsAvailable     int              `json:"tickets_available"`
+	NextExpiryAt         *time.Time       `json:"next_expiry_at,omitempty"`
+	NextExpiryCount      int              `json:"next_expiry_count"`
+	PityCount            int              `json:"pity_count"`
+	PityThreshold        int              `json:"pity_threshold"`
+	URFallbackAmount     float64          `json:"ur_fallback_amount"`
+	TotalDraws           int              `json:"total_draws"`
+	CollectedCards       int              `json:"collected_cards"`
+	TotalCards           int              `json:"total_cards"`
+	IntroDismissed       bool             `json:"intro_dismissed"`
+	NextResetAt          time.Time        `json:"next_reset_at"`
+	Pools                GachaPublicPools `json:"pools"`
+	Rules                GachaPublicRules `json:"rules"`
+	InviteTickets        int              `json:"invite_tickets"`
+	InviteRegisterToday  int              `json:"invite_register_today"`
+	InviteRegisterPaused bool             `json:"invite_register_paused"`
 }
 
 // GachaPublicRules 是抽卡页「规则」里要展示的发券口径，跟着后台配置走。
@@ -273,6 +286,7 @@ type GachaPublicRules struct {
 	TicketsPerTopUpCap     int               `json:"tickets_per_topup_cap"`
 	TicketsPerUserMonthCap int               `json:"tickets_per_user_month_cap"`
 	TicketValidityDays     int               `json:"ticket_validity_days"`
+	InviteDailyCap         int               `json:"invite_daily_cap"`
 	InviteEnabled          bool              `json:"invite_enabled"`
 	InviteRegisterTickets  int               `json:"invite_register_tickets"`
 	InvitePaidThreshold    float64           `json:"invite_paid_threshold"`
@@ -460,19 +474,36 @@ func (s *GachaService) Status(ctx context.Context, userID int64) (*GachaStatus, 
 	status.CollectedCards = data.CollectedCards
 	status.IntroDismissed = data.IntroDismissed
 	status.InviteTickets = data.InviteTickets
+	status.InviteRegisterToday = data.InviteRegisterToday
+	status.InviteRegisterPaused = data.InviteRegisterPaused
+	if status.Rules.InviteEnabled {
+		// The sign-up link needs both switches. Fail closed for promotion only.
+		flags, flagErr := s.settingRepo().GetMultiple(ctx, []string{SettingKeyAffiliateEnabled, SettingKeyRegistrationEnabled})
+		status.Rules.InviteEnabled = flagErr == nil && flags[SettingKeyAffiliateEnabled] == "true" && flags[SettingKeyRegistrationEnabled] == "true"
+	}
 	return status, nil
+}
+
+func (s *GachaService) RecentWins(ctx context.Context) ([]GachaWin, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if !s.Config(ctx).Enabled {
+		return []GachaWin{}, nil
+	}
+	return s.repo.RecentWins(ctx)
 }
 
 func publicGachaRules(cfg GachaConfig) GachaPublicRules {
 	tiers := make([]GachaTicketTier, len(cfg.TicketTiers))
 	copy(tiers, cfg.TicketTiers)
-	inviteOn := cfg.InviteTicketEnabled && (cfg.InviteRegisterTickets > 0 || cfg.InvitePaidTickets > 0)
+	inviteOn := cfg.Enabled && cfg.InviteTicketEnabled && (cfg.InviteRegisterTickets > 0 || cfg.InvitePaidTickets > 0)
 	return GachaPublicRules{
 		TicketTiers:            tiers,
 		TicketsPerTopUpCap:     cfg.TicketsPerTopUpCap,
 		TicketsPerUserMonthCap: cfg.TicketsPerUserMonthCap,
 		TicketValidityDays:     cfg.TicketValidityDays,
 		InviteEnabled:          inviteOn,
+		InviteDailyCap:         cfg.InviteDailyCap,
 		InviteRegisterTickets:  cfg.InviteRegisterTickets,
 		InvitePaidThreshold:    cfg.InvitePaidThreshold,
 		InvitePaidTickets:      cfg.InvitePaidTickets,

@@ -19,7 +19,7 @@ let requestSeq = 0
 /** 状态属于哪个账号；换了账号就丢掉旧状态 */
 let ownerId: number | null = null
 
-function currentUserId(): number | null {
+export function currentUserId(): number | null {
   try {
     return useAuthStore().user?.id ?? null
   } catch {
@@ -66,7 +66,7 @@ export function useGachaStatus(api: GachaApi = gachaAPI) {
   }
 
   function patch(partial: Partial<GachaStatus>) {
-    if (!status.value) return
+    if (!status.value || currentUserId() !== ownerId) return
     // 抽卡结果比还在路上的状态请求更新：让旧请求作废
     requestSeq++
     inflight = null
@@ -84,12 +84,16 @@ export function cardById(cardId: number): GachaCard {
 }
 
 export function formatReward(amount: number): string {
-  return `¥${amount.toFixed(amount < 1 ? 2 : amount % 1 === 0 ? 0 : 2)}`
+  // The draw ledger has eight decimal places. Keep small prizes and totals exact.
+  const rounded = Number(amount.toFixed(8))
+  return `¥${rounded === 0 ? '0.00' : yuan(rounded)}`
 }
 
-/** 规则里的门槛金额：整数不带小数（10），否则两位（9.90） */
+/** 规则里的门槛金额：整数不带小数，非整数至少两位，保留精确门槛 */
 export function yuan(amount: number): string {
-  return Number.isInteger(amount) ? String(amount) : amount.toFixed(2)
+  if (Number.isInteger(amount)) return String(amount)
+  if (Number(amount.toFixed(2)) === amount) return amount.toFixed(2)
+  return String(amount)
 }
 
 type Translate = (key: string, named: Record<string, unknown>) => string

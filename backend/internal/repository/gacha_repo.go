@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -19,7 +20,10 @@ import (
 // gachaRepository 实现每日抽卡的数据访问。
 // 涉及余额时先锁 users 行，再取用户抽卡锁、全局咨询锁（免费预算 / UR 库存）和抽卡记录行锁。
 type gachaRepository struct {
-	client *dbent.Client
+	client    *dbent.Client
+	winsMu    sync.Mutex
+	winIDs    []int64
+	winsUntil time.Time
 }
 
 func NewGachaRepository(client *dbent.Client) service.GachaRepository {
@@ -415,12 +419,87 @@ LIMIT 1`, userID, day)
 		return nil, fmt.Errorf("load collection count: %w", err)
 	}
 	if err := gachaScanRow(ctx, r.client, `
-SELECT COALESCE(SUM(quantity), 0)
+SELECT COALESCE(SUM(quantity) FILTER (WHERE status <> 'revoked'), 0),
+       COALESCE(SUM(quantity) FILTER (WHERE source = $2 AND created_at >= $4), 0),
+       COALESCE((SELECT trial_grant_paused FROM user_affiliates WHERE user_id = $1), false)
 FROM gacha_ticket_grants
-WHERE user_id = $1 AND source IN ($2, $3) AND status <> 'revoked'`, []any{userID, service.GachaSourceInvite, service.GachaSourceInvitePaid}, &data.InviteTickets); err != nil {
+WHERE user_id = $1 AND source IN ($2, $3)`, []any{userID, service.GachaSourceInvite, service.GachaSourceInvitePaid, dayStart},
+		&data.InviteTickets, &data.InviteRegisterToday, &data.InviteRegisterPaused); err != nil {
 		return nil, fmt.Errorf("load invite tickets: %w", err)
 	}
 	return data, nil
+}
+
+// Cache only candidate IDs, never a prize or user data. Recheck revocations
+// on every read, including refunds committed by another application node.
+func (r *gachaRepository) recentWinIDs(ctx context.Context) ([]int64, error) {
+	r.winsMu.Lock()
+	defer r.winsMu.Unlock()
+	if time.Now().Before(r.winsUntil) {
+		return r.winIDs, nil
+	}
+	// Bound the sort even when a large number of low-tier cards are drawn.
+	rows, err := r.client.QueryContext(ctx, `
+SELECT id FROM (
+ SELECT id, rarity, created_at, status, reward_amount
+ FROM gacha_draws WHERE created_at >= NOW() - INTERVAL '7 days'
+ ORDER BY created_at DESC, id DESC LIMIT 512
+) recent
+WHERE status = 'granted' AND (reward_amount > 0 OR rarity = 'UR')
+ORDER BY (rarity IN ('SSR','UR')) DESC, created_at DESC, id DESC LIMIT 24`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	ids := make([]int64, 0, 24)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	r.winIDs, r.winsUntil = ids, time.Now().Add(15*time.Second)
+	return ids, nil
+}
+
+func (r *gachaRepository) RecentWins(ctx context.Context) ([]service.GachaWin, error) {
+	ids, err := r.recentWinIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	wins := make([]service.GachaWin, 0, 8)
+	if len(ids) == 0 {
+		return wins, nil
+	}
+	rows, err := r.client.QueryContext(ctx, `
+SELECT d.card_id, d.rarity, d.reward_amount, d.ur_converted
+FROM gacha_draws d
+LEFT JOIN gacha_ur_vouchers v ON v.draw_id = d.id AND v.user_id = d.user_id
+WHERE d.id = ANY($1) AND d.card_id BETWEEN 1 AND 51 AND d.status = 'granted' AND d.revoked_at IS NULL
+  AND d.created_at >= NOW() - INTERVAL '7 days'
+  AND (
+    (d.rarity IN ('N','R','SR','SSR') AND NOT d.ur_converted AND d.reward_amount > 0)
+    OR (d.rarity = 'UR' AND d.ur_converted AND d.reward_amount > 0 AND v.id IS NULL)
+    OR (d.rarity = 'UR' AND NOT d.ur_converted AND v.status IN ('pending','delivered')
+        AND v.recovery_requested_at IS NULL AND v.recovered_at IS NULL)
+  )
+ORDER BY (d.rarity IN ('SSR','UR')) DESC, d.created_at DESC, d.id DESC LIMIT 8`, pq.Array(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var win service.GachaWin
+		if err := rows.Scan(&win.CardID, &win.Rarity, &win.Reward, &win.URConverted); err != nil {
+			return nil, err
+		}
+		wins = append(wins, win)
+	}
+	return wins, rows.Err()
 }
 
 func (r *gachaRepository) ListUserDraws(ctx context.Context, userID int64, page, pageSize int) ([]service.GachaDrawRecord, int64, error) {

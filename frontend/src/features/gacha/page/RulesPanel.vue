@@ -33,9 +33,10 @@
         <li>{{ t('gacha.odds.pity', { n: status.pity_threshold }) }}</li>
         <li>{{ t('gacha.odds.ur', { amount: formatReward(status.ur_fallback_amount ?? 20) }) }}</li>
         <li>{{ t('gacha.odds.rewardNote') }}</li>
-        <li v-if="inviteOn">{{ t('gacha.rules.inviteRisk') }}</li>
+        <li v-if="terms?.limit">{{ terms.limit }}</li>
+        <li v-if="terms">{{ t('gacha.rules.inviteRisk') }}</li>
         <li>{{ t('gacha.rules.refund') }}</li>
-        <li v-if="inviteOn && rules && rules.invite_paid_tickets > 0">
+        <li v-if="terms && rules && rules.invite_paid_tickets > 0 && rules.invite_paid_threshold > 0">
           {{ t('gacha.rules.refundInvite', { min: yuan(rules.invite_paid_threshold), n: rules.invite_paid_tickets }) }}
         </li>
         <li>{{ t('gacha.rules.fair') }}</li>
@@ -49,13 +50,14 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import OddsTable from './OddsTable.vue'
 import { formatReward, formatTicketTiers, yuan } from '../useGacha'
+import type { InviteTerms } from './useInviteTerms'
 import type { GachaStatus } from '@/api/gacha'
 
-const props = defineProps<{ status: GachaStatus; inviteAvailable: boolean }>()
+const props = defineProps<{ status: GachaStatus; terms: InviteTerms }>()
 const { t } = useI18n()
 
 const rules = computed(() => props.status.rules ?? null)
-const inviteOn = computed(() => props.inviteAvailable && !!rules.value?.invite_enabled)
+const terms = computed(() => props.terms)
 
 interface EarnRow {
   key: string
@@ -68,17 +70,19 @@ const earnRows = computed<EarnRow[]>(() => {
   const r = rules.value
   if (!r) return []
   const rows: EarnRow[] = []
-  if (inviteOn.value && r.invite_register_tickets > 0) {
+  if (terms.value && r.invite_register_tickets > 0) {
     rows.push({
       key: 'invite-register',
       label: t('gacha.rules.inviteRegister'),
       value: t('gacha.rules.inviteRegisterValue', { n: r.invite_register_tickets }, r.invite_register_tickets)
     })
   }
-  if (inviteOn.value && r.invite_paid_tickets > 0) {
+  if (terms.value && r.invite_paid_tickets > 0) {
     rows.push({
       key: 'invite-paid',
-      label: t('gacha.rules.invitePaid', { min: yuan(r.invite_paid_threshold) }),
+      label: r.invite_paid_threshold > 0
+        ? t('gacha.rules.invitePaid', { min: yuan(r.invite_paid_threshold) })
+        : t('gacha.progress.topUp'),
       value: t('gacha.rules.invitePaidValue', { n: r.invite_paid_tickets }, r.invite_paid_tickets)
     })
   }
