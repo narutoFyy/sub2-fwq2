@@ -12,7 +12,7 @@ import {
   shouldMarkAdminUIRequest,
   shouldMarkUserUIRequest,
 } from './adminUIRequest'
-import { refreshAuthTokens } from './tokenRefresh'
+import { getStoredUserID, refreshAuthTokens } from './tokenRefresh'
 import { getAPIBaseURL } from './url'
 export { buildApiUrl, buildGatewayUrl } from './url'
 
@@ -38,11 +38,27 @@ const getUserTimezone = (): string => {
   }
 }
 
+interface SessionRequest extends InternalAxiosRequestConfig {
+  _retry?: boolean
+  _userID?: number | null
+}
+
+const sessionChangedError = () => ({
+  status: 401,
+  code: 'AUTH_SESSION_CHANGED',
+  message: 'Authentication session changed during request.'
+})
+
 apiClient.interceptors.request.use(
-  (config: InternalAxiosRequestConfig) => {
+  (config: SessionRequest) => {
     // Attach token from localStorage
     const token = localStorage.getItem('auth_token')
+    const owner = token ? getStoredUserID() : null
+    if (config._retry && config._userID !== undefined && config._userID !== owner) {
+      return Promise.reject(sessionChangedError())
+    }
     if (token && config.headers) {
+      config._userID = owner
       config.headers.Authorization = `Bearer ${token}`
     }
 
@@ -110,11 +126,11 @@ apiClient.interceptors.response.use(
   async (error: AxiosError<ApiResponse<unknown>>) => {
     // Request cancellation: keep the original axios cancellation error so callers can ignore it.
     // Otherwise we'd misclassify it as a generic "network error".
-    if (error.code === 'ERR_CANCELED' || axios.isCancel(error)) {
+    if (error.code === 'AUTH_SESSION_CHANGED' || error.code === 'ERR_CANCELED' || axios.isCancel(error)) {
       return Promise.reject(error)
     }
 
-    const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean }
+    const originalRequest = error.config as SessionRequest
 
     // Handle common errors
     if (error.response) {
@@ -170,6 +186,10 @@ apiClient.interceptors.response.use(
       // 401: Try to refresh the token if we have a refresh token
       // This handles TOKEN_EXPIRED, INVALID_TOKEN, TOKEN_REVOKED, etc.
       if (status === 401 && !originalRequest._retry) {
+        // A late 401 must neither clear a different user's session nor retry as that user.
+        if (originalRequest._userID !== undefined && originalRequest._userID !== getStoredUserID()) {
+          return Promise.reject(sessionChangedError())
+        }
         const refreshToken = localStorage.getItem('refresh_token')
         const isAuthEndpoint =
           url.includes('/auth/login') || url.includes('/auth/register') || url.includes('/auth/refresh')
@@ -200,11 +220,7 @@ apiClient.interceptors.response.use(
               localStorage.getItem('refresh_token') !== refreshToken ||
               localStorage.getItem('auth_user') !== refreshSessionUser
             if (sessionChanged) {
-              return Promise.reject({
-                status: 401,
-                code: 'AUTH_SESSION_CHANGED',
-                message: 'Authentication session changed while refreshing.'
-              })
+              return Promise.reject(sessionChangedError())
             }
 
             if (axios.isAxiosError(refreshError)) {

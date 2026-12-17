@@ -330,6 +330,46 @@ describe('API Client', () => {
   // --- 401 Token 刷新 ---
 
   describe('401 Token 刷新', () => {
+    it('刚刷新成功时发生换号也不会用新身份重放抽卡请求', async () => {
+      localStorage.setItem('auth_token', 'a-access')
+      localStorage.setItem('auth_user', JSON.stringify({ id: 7 }))
+      localStorage.setItem('refresh_token', 'a-refresh')
+      const adapter = vi.fn().mockImplementation(config => Promise.reject({ config, response: { status: 401 } }))
+      apiClient.defaults.adapter = adapter
+      vi.spyOn(await import('@/api/tokenRefresh'), 'refreshAuthTokens').mockImplementationOnce(async () => {
+        localStorage.setItem('auth_token', 'b-access')
+        localStorage.setItem('auth_user', JSON.stringify({ id: 8 }))
+        localStorage.setItem('refresh_token', 'b-refresh')
+        return { access_token: 'renewed-a', refresh_token: 'renewed-a-refresh', expires_in: 3600, token_type: 'Bearer' }
+      })
+      await expect(apiClient.post('/gacha/draw')).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+      expect(adapter).toHaveBeenCalledTimes(1)
+      expect(localStorage.getItem('auth_token')).toBe('b-access')
+      expect(localStorage.getItem('refresh_token')).toBe('b-refresh')
+    })
+
+    it.each([false, true])('旧请求迟到的 401 不会清除 B 或用 B 重试（可刷新=%s）', async (canRefresh) => {
+      localStorage.setItem('auth_token', 'a-access')
+      localStorage.setItem('auth_user', JSON.stringify({ id: 7 }))
+      const refresh = vi.spyOn(await import('@/api/tokenRefresh'), 'refreshAuthTokens')
+      const adapter = vi.fn().mockImplementation((config) => {
+        localStorage.setItem('auth_token', 'b-access')
+        localStorage.setItem('auth_user', JSON.stringify({ id: 8 }))
+        if (canRefresh) localStorage.setItem('refresh_token', 'b-refresh')
+        return Promise.reject({ config, response: { status: 401 } })
+      })
+      apiClient.defaults.adapter = adapter
+
+      await expect(apiClient.post('/gacha/draw')).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+
+      expect(refresh).not.toHaveBeenCalled()
+      expect(adapter).toHaveBeenCalledTimes(1)
+      expect(localStorage.getItem('auth_token')).toBe('b-access')
+      expect(localStorage.getItem('auth_user')).toBe(JSON.stringify({ id: 8 }))
+      expect(localStorage.getItem('refresh_token')).toBe(canRefresh ? 'b-refresh' : null)
+      expect(sessionStorage.getItem('auth_expired')).toBeNull()
+    })
+
     it('无 refresh_token 时 401 清除 localStorage', async () => {
       localStorage.setItem('auth_token', 'expired-token')
       // 不设置 refresh_token

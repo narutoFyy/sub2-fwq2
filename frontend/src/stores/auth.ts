@@ -6,6 +6,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed, readonly } from 'vue'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
+import { getStoredUserID } from '@/api/tokenRefresh'
 import { useTutorialWelcomeStore } from '@/features/tutorials/welcomeStore'
 import type {
   User,
@@ -209,12 +210,14 @@ export const useAuthStore = defineStore('auth', () => {
    * Perform the actual token refresh
    */
   async function performTokenRefresh(): Promise<void> {
-    if (!refreshTokenValue.value) {
+    const owner = user.value?.id
+    if (!refreshTokenValue.value || owner !== getStoredUserID()) {
       return
     }
 
     try {
       const response = await authAPI.refreshToken()
+      if (owner !== user.value?.id || owner !== getStoredUserID()) return
 
       // Update state
       token.value = response.access_token
@@ -440,8 +443,15 @@ export const useAuthStore = defineStore('auth', () => {
       throw new Error('Not authenticated')
     }
 
+    // setToken resolves the initial user through this same method, before an ID exists.
+    const owner = user.value?.id
+    const changed = () => owner !== undefined && (owner !== user.value?.id || owner !== getStoredUserID())
+    if (changed()) throw new Error('Authentication session changed')
     try {
       const response = await authAPI.getCurrentUser()
+      if (changed() || (owner !== undefined && response.data.id !== owner)) {
+        throw new Error('Authentication session changed')
+      }
       if (response.data.run_mode) {
         runMode.value = response.data.run_mode
       }
@@ -454,27 +464,29 @@ export const useAuthStore = defineStore('auth', () => {
       return userData
     } catch (error) {
       // If refresh fails with 401, clear auth state
-      if ((error as { status?: number }).status === 401) {
-        clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+      if ((error as { status?: number }).status === 401 && owner === user.value?.id) {
+        if (changed()) discardTabSession()
+        else clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
       }
       throw error
     }
   }
 
-  /**
-   * Clear all authentication state
-   * Internal helper function
-   */
-  function clearAuth(options?: { preservePendingAuthSession?: boolean }): void {
-    // Stop auto-refresh
+  /** Drop this tab's identity and timers without signing out the other tab. */
+  function discardTabSession(): void {
     stopAutoRefresh()
-    // Stop token refresh
     stopTokenRefresh()
 
     token.value = null
     refreshTokenValue.value = null
     tokenExpiresAt.value = null
     user.value = null
+    pendingAuthSession.value = null
+    runMode.value = 'standard'
+  }
+
+  function clearAuth(options?: { preservePendingAuthSession?: boolean }): void {
+    discardTabSession()
     localStorage.removeItem(AUTH_TOKEN_KEY)
     localStorage.removeItem(AUTH_USER_KEY)
     localStorage.removeItem(REFRESH_TOKEN_KEY)
@@ -485,7 +497,6 @@ export const useAuthStore = defineStore('auth', () => {
       return
     }
 
-    pendingAuthSession.value = null
     clearPendingAuthSessionStorage()
   }
 
@@ -511,6 +522,7 @@ export const useAuthStore = defineStore('auth', () => {
     register,
     setToken,
     logout,
+    discardTabSession,
     checkAuth,
     refreshUser,
     setPendingAuthSession,

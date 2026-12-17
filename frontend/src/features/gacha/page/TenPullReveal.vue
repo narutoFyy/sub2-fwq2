@@ -27,6 +27,7 @@
             @keydown.capture="onCardKey($event, i)"
           >
             <HoloCard
+              style="touch-action: pan-y pinch-zoom"
               :card="item.card"
               :flipped="!item.flipped"
               :interactive="phase === 'board'"
@@ -41,7 +42,7 @@
         </li>
       </ul>
 
-      <div class="tb__foot" :class="{ 'is-shown': phase === 'board' }">
+      <div class="tb__foot" :class="{ 'is-shown': phase === 'board', 'is-complete': allFlipped }">
         <div class="tb__sum" :class="{ 'is-shown': allFlipped }">
           <p class="tb__total">{{ t('gacha.result.total', { amount: formatReward(totalReward) }) }}</p>
           <p class="tb__breakdown">{{ breakdown }}</p>
@@ -461,8 +462,13 @@ onBeforeUnmount(() => {
     scroll-padding-bottom: 160px;
   }
 
-  /* 手机上四排牌一屏放不下：底部按钮贴住屏幕底边，滚动时也点得到 */
+  /* 翻牌时保留快捷按钮，揭晓后让汇总紧跟最后一张卡，避免遮住奖励。 */
   .tb__foot {
+    width: 100%;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .tb__foot:not(.is-complete) {
     position: sticky;
     bottom: -28px;
     z-index: 1;
@@ -474,6 +480,7 @@ onBeforeUnmount(() => {
 
 .tb__slot {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   min-width: 0;
 }
@@ -504,9 +511,10 @@ onBeforeUnmount(() => {
 
 .tb__label {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 2px 6px;
   min-height: 20px;
   font-size: 12px;
   color: #cfc8bb;
@@ -524,7 +532,8 @@ onBeforeUnmount(() => {
 }
 
 .tb__reward {
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 
 .tb__foot {

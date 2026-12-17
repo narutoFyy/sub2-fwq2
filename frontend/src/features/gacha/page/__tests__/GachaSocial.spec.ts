@@ -10,6 +10,9 @@ import GachaPage from '../GachaPage.vue'
 import TenProgress from '../TenProgress.vue'
 import RecentWins from '../RecentWins.vue'
 import ShareDialog from '../ShareDialog.vue'
+import TenPullReveal from '../TenPullReveal.vue'
+import HoloCard from '../../components/HoloCard.vue'
+import * as motion from '@/features/motion/env'
 import { useInviteTerms } from '../useInviteTerms'
 
 const mocks = vi.hoisted(() => ({
@@ -211,6 +214,34 @@ it('drops an in-flight link on account change and rejects mismatched affiliate r
   await expect(getInviteLink()).rejects.toThrow()
   mocks.detail.mockResolvedValue({ user_id: 2, aff_code: 'EF-G' })
   await expect(getInviteLink()).resolves.toBe(window.location.origin + '/register?aff=EF-G')
+})
+
+it.each(['zh', 'en'])('allows vertical swipes on every card and releases the footer on skip (%s)', async locale => {
+  vi.spyOn(motion, 'canAnimate').mockReturnValue(true)
+  const cards: GachaDrawRecord[] = Array.from({ length: 10 }, (_, i) => ({ ...record, id: i + 1, slot: i + 1 }))
+  cards[9] = { ...cards[9], card_id: 51, rarity: 'UR', ur_converted: true, reward: 20 }
+  const board = mount(TenPullReveal, {
+    props: { cards, totalReward: 65, canAgain: true },
+    global: {
+      ...options(locale),
+      stubs: { teleport: true, PackFx: true, CardFx: true, HoloCard: true, CardViewer: true }
+    }
+  })
+  try {
+    expect(board.get('.tb__foot').classes()).not.toContain('is-complete')
+    await board.get('.tb__skip').trigger('click')
+    const faces = board.findAllComponents(HoloCard)
+    expect(faces).toHaveLength(10)
+    // jsdom drops unsupported touch-action declarations from the rendered DOM.
+    for (const face of faces) expect(face.vm.$attrs.style).toMatchObject({ 'touch-action': 'pan-y pinch-zoom' })
+    expect(board.findAll('.tb__label.is-shown')).toHaveLength(10)
+    expect(board.get('.tb__slot:last-child .tb__reward').text()).toBe('+¥20')
+    expect(board.get('.tb__foot').classes()).toContain('is-complete')
+    await board.get('.tb__actions button').trigger('click')
+    expect(board.emitted('share')).toHaveLength(1)
+  } finally {
+    board.unmount()
+  }
 })
 
 it('preserves fractional thresholds and small ledger amounts', () => {

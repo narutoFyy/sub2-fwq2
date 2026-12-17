@@ -362,6 +362,42 @@ describe('useAuthStore', () => {
   // --- refreshUser ---
 
   describe('refreshUser', () => {
+    it.each([200, 401])('换号后迟到的资料响应不会改写新会话（%s）', async (status) => {
+      const store = useAuthStore()
+      mockLogin.mockResolvedValue(fakeAuthResponse)
+      await store.login({ email: fakeUser.email, password: 'example-password' })
+      if (status === 401) mockGetCurrentUser.mockRejectedValueOnce({ status })
+      else mockGetCurrentUser.mockResolvedValueOnce({ data: { ...fakeUser, balance: 999 } })
+
+      const pending = store.refreshUser()
+      localStorage.setItem('auth_token', 'b-access')
+      localStorage.setItem('refresh_token', 'b-refresh')
+      localStorage.setItem('auth_user', JSON.stringify(fakeAdminUser))
+      await expect(pending).rejects.toBeDefined()
+      expect(store.user?.balance).not.toBe(999)
+      expect(localStorage.getItem('auth_user')).toBe(JSON.stringify(fakeAdminUser))
+      expect(localStorage.getItem('auth_token')).toBe('b-access')
+      expect(localStorage.getItem('refresh_token')).toBe('b-refresh')
+    })
+
+    it('仅丢弃当前页身份和刷新计时器，迟到的余额也不能恢复身份', async () => {
+      mockLogin.mockResolvedValue(fakeAuthResponse)
+      const store = useAuthStore()
+      await store.login({ email: fakeUser.email, password: 'example-password' })
+      mockGetCurrentUser.mockResolvedValueOnce({ data: fakeUser })
+      const pending = store.refreshUser()
+      store.discardTabSession()
+      await expect(pending).rejects.toThrow('session changed')
+      await vi.advanceTimersByTimeAsync(3600_000)
+      expect(store.isAuthenticated).toBe(false)
+      expect(store.user).toBeNull()
+      expect(store.token).toBeNull()
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(1)
+      expect(mockRefreshToken).not.toHaveBeenCalled()
+      expect(mockLogout).not.toHaveBeenCalled()
+      expect(localStorage.getItem('auth_token')).toBe(fakeAuthResponse.access_token)
+    })
+
     it('刷新用户数据并更新 localStorage', async () => {
       mockLogin.mockResolvedValue(fakeAuthResponse)
       const store = useAuthStore()
