@@ -12,7 +12,7 @@ import {
   shouldMarkAdminUIRequest,
   shouldMarkUserUIRequest,
 } from './adminUIRequest'
-import { readSession, removeSession, sessionCurrent } from './session'
+import { readSession, removeSession, sessionCurrent, type SessionSnapshot } from './session'
 import { refreshAuthTokens } from './tokenRefresh'
 import { getAPIBaseURL } from './url'
 export { buildApiUrl, buildGatewayUrl } from './url'
@@ -44,6 +44,15 @@ interface SessionRequest extends InternalAxiosRequestConfig {
   _session?: string
 }
 
+// Keep the original pair off Axios configs, headers and error serialization.
+const sentSessions = new WeakMap<SessionRequest, SessionSnapshot>()
+
+function markExpired() {
+  try {
+    sessionStorage.setItem('auth_expired', '1')
+  } catch { /* A missing notice must not block the sign-in redirect. */ }
+}
+
 const sessionChangedError = () => ({
   status: 401,
   code: 'AUTH_SESSION_CHANGED',
@@ -58,6 +67,7 @@ apiClient.interceptors.request.use(
       throw sessionChangedError()
     }
     config._session = session.key
+    sentSessions.set(config, session)
     if (session.token) config.headers.Authorization = `Bearer ${session.token}`
 
     // Attach locale for backend translations
@@ -194,7 +204,13 @@ apiClient.interceptors.response.use(
         if (!sessionCurrent(session) || (originalRequest._session !== undefined && originalRequest._session !== session.key)) {
           return Promise.reject(sessionChangedError())
         }
-        const refreshToken = session.token && localStorage.getItem('refresh_token')
+        const started = sentSessions.get(originalRequest) ?? session
+        // The same JWT may be issued twice within one second. A late rejection
+        // of the old pair does not authorize spending or removing the new RT.
+        if (started.token === session.token && started.refreshToken !== session.refreshToken) {
+          return Promise.reject(sessionChangedError())
+        }
+        const refreshToken = session.token && session.refreshToken
         const isAuthEndpoint =
           url.includes('/auth/login') || url.includes('/auth/register') || url.includes('/auth/refresh')
 
@@ -238,8 +254,8 @@ apiClient.interceptors.response.use(
             }
 
             // Clear tokens and redirect to login
-            removeSession()
-            sessionStorage.setItem('auth_expired', '1')
+            if (!removeSession(started)) return Promise.reject(sessionChangedError())
+            markExpired()
 
             if (!window.location.pathname.includes('/login')) {
               window.location.href = '/login'
@@ -264,9 +280,14 @@ apiClient.interceptors.response.use(
               ? authHeader.length > 0
               : !!authHeader
 
-        if (hasToken && !isAuthEndpoint) removeSession()
+        if (hasToken && !isAuthEndpoint) {
+          if ((typeof authHeader === 'string' && authHeader.startsWith('Bearer ') &&
+              authHeader.slice(7) !== session.token) || !removeSession(started)) {
+            return Promise.reject(sessionChangedError())
+          }
+        }
         if ((hasToken || sentAuth) && !isAuthEndpoint) {
-          sessionStorage.setItem('auth_expired', '1')
+          markExpired()
         }
         // Only redirect if not already on login page
         if (!window.location.pathname.includes('/login')) {

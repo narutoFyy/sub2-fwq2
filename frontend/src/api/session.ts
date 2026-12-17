@@ -6,6 +6,7 @@ export interface SessionSnapshot {
   key: string
   owner: number | null
   token: string | null
+  refreshToken: string | null
   valid: boolean
 }
 
@@ -31,16 +32,18 @@ export function readSession(): SessionSnapshot {
   } catch { /* checkAuth handles a corrupt profile */ }
   return {
     key: `${generation ?? 'legacy'}:${token ? 'signed' : 'anonymous'}:${owner}`,
-    owner, token,
-    valid: !generation?.startsWith(writing) && generation === localStorage.getItem(generationKey) &&
+    owner, token, refreshToken: localStorage.getItem('refresh_token'),
+    valid: token !== '' && !generation?.startsWith(writing) && generation === localStorage.getItem(generationKey) &&
       (!token || tokenMatchesOwner(token, owner))
   }
 }
 
 // Avoid importing Pinia into the transport. The store binds this at router initialization.
 let checkTab: ((session: SessionSnapshot) => boolean) | undefined
-export function bindSessionGuard(guard: typeof checkTab) {
+let cleanupFailed: ((retry: () => boolean) => void) | undefined
+export function bindSessionGuard(guard: typeof checkTab, onFailure?: typeof cleanupFailed) {
   checkTab = guard
+  cleanupFailed = onFailure
 }
 
 export function sessionCurrent(session = readSession()): boolean {
@@ -92,8 +95,42 @@ export function publishSession(token: string, user: { id: number }, refresh?: st
   replaceSession([JSON.stringify(user), token, refresh || null, expiresAt ? String(expiresAt) : null])
 }
 
-export function removeSession() {
-  replaceSession([null, null, null, null])
+// Signing out must work even when there is no room for a switching marker.
+// Delete the access token first and never roll back a completed deletion.
+// A retry can only finish this exact snapshot, never a later sign-in or rotation.
+export function removeSession(expected: SessionSnapshot, clearPending = false): boolean {
+  const keys = ['auth_token', 'refresh_token', 'token_expires_at', 'auth_user', generationKey]
+  if (clearPending) keys.push('pending_auth_session')
+  const remaining = keys.map(key => localStorage.getItem(key))
+  const current = readSession()
+  if (current.key !== expected.key || current.token !== expected.token ||
+      current.refreshToken !== expected.refreshToken || current.valid !== expected.valid) return false
+
+  const matches = () => keys.every((key, i) => localStorage.getItem(key) === remaining[i])
+  function erase(): boolean {
+    try {
+      for (const [i, key] of keys.entries()) {
+        if (remaining[i] === null) continue
+        if (!matches()) return false
+        localStorage.removeItem(key)
+        if (localStorage.getItem(key) === remaining[i]) throw new Error('Session removal failed')
+        remaining[i] = null
+      }
+      return matches()
+    } catch (error) {
+      // Some stores reject removals but still allow shrinking an existing value.
+      // Blank only the original access token, never claim sign-out succeeded.
+      try {
+        if (remaining[0] && matches()) {
+          localStorage.setItem('auth_token', '')
+          remaining[0] = ''
+        }
+      } catch { /* Read-only storage: keep the tab blocked and offer retry. */ }
+      cleanupFailed?.(erase)
+      throw error
+    }
+  }
+  return erase()
 }
 
 // Only a cold start may offer to discard broken storage. Compare every value again
@@ -103,7 +140,8 @@ export function coldStartRecovery() {
   if (readSession().valid) return
   return async () => {
     await new Promise(resolve => window.setTimeout(resolve, 200))
-    if (!unchanged(original) || readSession().valid) return
-    removeSession()
+    const current = readSession()
+    if (current.valid || !unchanged(original)) return
+    removeSession(current)
   }
 }

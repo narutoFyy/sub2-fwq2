@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
-import { publishSession, readSession } from '@/api/session'
+import { publishSession, readSession, sessionCurrent } from '@/api/session'
 import { useAuthStore } from '@/stores/auth'
 import { useTutorialWelcomeStore } from '@/features/tutorials/welcomeStore'
 
@@ -227,6 +227,98 @@ describe('useAuthStore', () => {
       expect(localStorage.getItem('auth_user')).toBeNull()
       expect(localStorage.getItem('refresh_token')).toBeNull()
       expect(localStorage.getItem('token_expires_at')).toBeNull()
+    })
+  })
+
+  describe('quota-safe sign-out', () => {
+    async function signedIn() {
+      mockLogin.mockResolvedValue(fakeAuthResponse)
+      mockLogout.mockResolvedValue(undefined)
+      const store = useAuthStore()
+      await store.login({ email: fakeUser.email, password: 'local' })
+      localStorage.setItem('unrelated', 'keep')
+      return store
+    }
+
+    afterEach(() => vi.restoreAllMocks())
+
+    it.each([false, true])('needs no storage writes, even without a generation (legacy=%s)', async legacy => {
+      if (legacy) {
+        localStorage.setItem('auth_token', jwt(1))
+        localStorage.setItem('auth_user', JSON.stringify(fakeUser))
+        localStorage.setItem('refresh_token', 'old')
+        mockGetCurrentUser.mockResolvedValueOnce({ data: fakeUser })
+        useAuthStore().checkAuth()
+        await vi.advanceTimersByTimeAsync(0)
+      } else await signedIn()
+      localStorage.setItem('unrelated', 'keep')
+      const write = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError') })
+      const remove = vi.spyOn(localStorage, 'removeItem')
+      expect(await useAuthStore().logout()).toBe(true)
+      expect(remove.mock.calls[0]).toEqual(['auth_token'])
+      expect(write).not.toHaveBeenCalled()
+      expect(localStorage.getItem('unrelated')).toBe('keep')
+      expect(readSession()).toMatchObject({ owner: null, token: null, refreshToken: null, valid: true })
+    })
+
+    it.each(['auth_token', 'refresh_token', 'auth_user', 'auth_generation'])('blocks the shell if removing %s fails and does not revive a deleted token', async failed => {
+      const store = await signedIn()
+      const remove = localStorage.removeItem.bind(localStorage)
+      const spy = vi.spyOn(localStorage, 'removeItem').mockImplementation(key => {
+        if (key === failed) throw new Error('removal refused')
+        remove(key)
+      })
+      expect(await store.logout()).toBe(false)
+      expect(store.sessionChanged && store.cleanupFailed).toBe(true)
+      expect(store.user).toBeNull()
+      expect(store.token).toBeNull()
+      expect(sessionCurrent()).toBe(false)
+      expect(localStorage.getItem('auth_token')).toBe(failed === 'auth_token' ? '' : null)
+      await vi.advanceTimersByTimeAsync(3600_000)
+      expect(mockGetCurrentUser).not.toHaveBeenCalled()
+      expect(mockRefreshToken).not.toHaveBeenCalled()
+      await expect(store.recoverSession()).rejects.toThrow('removal refused')
+      spy.mockRestore()
+      await store.recoverSession()
+      expect(readSession()).toMatchObject({ owner: null, token: null, refreshToken: null })
+      expect(localStorage.getItem('unrelated')).toBe('keep')
+    })
+
+    it('keeps the tab blocked when both deletion and shrinking are denied, and leaves a later B intact on retry', async () => {
+      const store = await signedIn()
+      const write = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('denied') })
+      const remove = vi.spyOn(localStorage, 'removeItem').mockImplementation(() => { throw new Error('denied') })
+      expect(await store.logout()).toBe(false)
+      expect(readSession().token).toBe(fakeAuthResponse.access_token)
+      expect(sessionCurrent()).toBe(false)
+      expect(store.isAuthenticated).toBe(false)
+      remove.mockRestore()
+      write.mockRestore()
+      publishSession(jwt(2), fakeAdminUser, 'B')
+      await store.recoverSession()
+      expect(readSession()).toMatchObject({ owner: 2, token: jwt(2), refreshToken: 'B' })
+    })
+
+    it('stops deletion if a new login replaces the snapshot midway', async () => {
+      const store = await signedIn()
+      const remove = localStorage.removeItem.bind(localStorage)
+      vi.spyOn(localStorage, 'removeItem').mockImplementation(key => {
+        remove(key)
+        if (key === 'auth_token') publishSession(jwt(2), fakeAdminUser, 'B', 5000)
+      })
+      expect(await store.logout()).toBe(false)
+      expect(readSession()).toMatchObject({ owner: 2, token: jwt(2), refreshToken: 'B' })
+      expect(localStorage.getItem('token_expires_at')).toBe('5000')
+    })
+
+    it.each(['logout', 'me'])('does not erase another tab’s same-owner rotation on a late %s response', async path => {
+      const store = await signedIn()
+      if (path === 'me') mockGetCurrentUser.mockRejectedValueOnce({ status: 401 })
+      const pending = path === 'logout' ? store.logout() : store.refreshUser()
+      localStorage.setItem('refresh_token', 'rotated')
+      if (path === 'logout') expect(await pending).toBe(false)
+      else await expect(pending).rejects.toMatchObject({ status: 401 })
+      expect(readSession()).toMatchObject({ owner: fakeUser.id, token: fakeAuthResponse.access_token, refreshToken: 'rotated' })
     })
   })
 

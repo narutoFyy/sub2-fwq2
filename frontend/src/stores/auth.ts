@@ -6,7 +6,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed, readonly, nextTick } from 'vue'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
-import { bindSessionGuard, coldStartRecovery, publishSession, readSession, removeSession } from '@/api/session'
+import { bindSessionGuard, coldStartRecovery, publishSession, readSession, removeSession, type SessionSnapshot } from '@/api/session'
 import { useTutorialWelcomeStore } from '@/features/tutorials/welcomeStore'
 import type {
   User,
@@ -16,9 +16,7 @@ import type {
   ActionCaptchaRequestProof
 } from '@/types'
 
-const AUTH_TOKEN_KEY = 'auth_token'
 const AUTH_USER_KEY = 'auth_user'
-const REFRESH_TOKEN_KEY = 'refresh_token'
 const TOKEN_EXPIRES_AT_KEY = 'token_expires_at' // 存储过期时间戳而非有效期
 const PENDING_AUTH_SESSION_KEY = 'pending_auth_session'
 const AUTO_REFRESH_INTERVAL = 60 * 1000 // 60 seconds for user data refresh
@@ -93,6 +91,8 @@ export const useAuthStore = defineStore('auth', () => {
   let attempt = 0
   let recoverSnapshot: ReturnType<typeof coldStartRecovery>
   const invalidStartup = ref(false)
+  const cleanupFailed = ref(false)
+  let retryCleanup: (() => boolean) | undefined
 
   // Invalidate the entire shell, including teleports, without logging out a newer session.
   function checkSession(session = readSession()): boolean {
@@ -105,7 +105,14 @@ export const useAuthStore = defineStore('auth', () => {
 
   function bindTab() {
     tabKey = readSession().key
-    bindSessionGuard(checkSession)
+    bindSessionGuard(checkSession, retry => {
+      // A failed local deletion (including a 401 in the transport) must still
+      // invalidate the tab and prevent further use of any persisted token.
+      retryCleanup = retry
+      cleanupFailed.value = true
+      sessionChanged.value = true
+      discardTabSession()
+    })
   }
 
   // A late sign-in must not overwrite a newer attempt or a peer's login, even from anonymous.
@@ -143,9 +150,10 @@ export const useAuthStore = defineStore('auth', () => {
     recoverSnapshot = coldStartRecovery()
     invalidStartup.value = !!recoverSnapshot
     if (!checkSession()) return
-    const savedToken = localStorage.getItem(AUTH_TOKEN_KEY)
+    const restored = readSession()
+    const savedToken = restored.token
     const savedUser = localStorage.getItem(AUTH_USER_KEY)
-    const savedRefreshToken = localStorage.getItem(REFRESH_TOKEN_KEY)
+    const savedRefreshToken = restored.refreshToken
     const savedExpiresAt = localStorage.getItem(TOKEN_EXPIRES_AT_KEY)
     pendingAuthSession.value = getPersistedPendingAuthSession()
 
@@ -173,13 +181,19 @@ export const useAuthStore = defineStore('auth', () => {
         }
       } catch (error) {
         console.error('Failed to parse saved user data:', error)
-        if (readSession().key === tabKey) clearAuth({ preservePendingAuthSession: true })
+        if (readSession().key === tabKey) clearAuth(restored, { preservePendingAuthSession: true })
       }
     }
   }
 
   async function recoverSession() {
-    if (sessionChanged.value) await recoverSnapshot?.()
+    if (!sessionChanged.value) return
+    if (retryCleanup) {
+      // If another session won the race, leave it intact and reopen a clean entry.
+      retryCleanup()
+      return
+    }
+    await recoverSnapshot?.()
   }
 
   /**
@@ -387,8 +401,9 @@ export const useAuthStore = defineStore('auth', () => {
    * User logout
    * Clears all authentication state and persisted data
    */
-  async function logout(): Promise<void> {
-    if (!checkSession()) return
+  async function logout(): Promise<boolean> {
+    const original = readSession()
+    if (!checkSession(original)) return false
     const key = tabKey
     ++attempt
     try {
@@ -397,9 +412,13 @@ export const useAuthStore = defineStore('auth', () => {
     } catch (err) {
       // 服务端吊销失败（网络/5xx/超时）不应阻止本地登出，否则用户点了退出仍处于登录态。
       console.warn('Logout API call failed, clearing local session anyway', err)
-    } finally {
-      if (key === tabKey && checkSession()) clearAuth()
     }
+    if (key !== tabKey || !checkSession()) return false
+    if (clearAuth(original)) return true
+    // Another tab may have rotated even though its owner and generation stayed the same.
+    sessionChanged.value = true
+    discardTabSession()
+    return false
   }
 
   /**
@@ -414,6 +433,7 @@ export const useAuthStore = defineStore('auth', () => {
     }
 
     const key = tabKey
+    const original = readSession()
     const owner = user.value.id
     const changed = () => key !== tabKey || owner !== user.value?.id || !checkSession()
     if (changed()) throw new Error('Authentication session changed')
@@ -435,7 +455,7 @@ export const useAuthStore = defineStore('auth', () => {
     } catch (error) {
       // If refresh fails with 401, clear auth state
       if ((error as { status?: number }).status === 401 && owner === user.value?.id) {
-        if (!changed()) clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+        if (!changed()) clearAuth(original, { preservePendingAuthSession: pendingAuthSession.value !== null })
       }
       throw error
     }
@@ -455,17 +475,20 @@ export const useAuthStore = defineStore('auth', () => {
     runMode.value = 'standard'
   }
 
-  function clearAuth(options?: { preservePendingAuthSession?: boolean }): void {
-    removeSession()
+  function clearAuth(original: SessionSnapshot, options?: { preservePendingAuthSession?: boolean }): boolean {
+    try {
+      if (!removeSession(original, !options?.preservePendingAuthSession)) return false
+    } catch (error) {
+      if (cleanupFailed.value) return false
+      throw error
+    }
     discardTabSession()
     bindTab()
 
     if (options?.preservePendingAuthSession) {
       pendingAuthSession.value = getPersistedPendingAuthSession()
-      return
     }
-
-    clearPendingAuthSessionStorage()
+    return true
   }
 
   // ==================== Return Store API ====================
@@ -493,6 +516,7 @@ export const useAuthStore = defineStore('auth', () => {
     discardTabSession,
     sessionChanged: readonly(sessionChanged),
     invalidStartup: readonly(invalidStartup),
+    cleanupFailed: readonly(cleanupFailed),
     recoverSession,
     checkSession,
     checkAuth,

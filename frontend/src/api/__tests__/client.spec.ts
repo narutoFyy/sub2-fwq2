@@ -425,6 +425,49 @@ describe('API Client', () => {
       expect(localStorage.getItem('auth_token')).toBe('B')
     })
 
+    it.each([true, false])('clears only auth data on 401 with storage full (refresh=%s)', async refresh => {
+      window.history.replaceState({}, '', '/login')
+      localStorage.setItem('unrelated', 'stay')
+      localStorage.setItem('auth_token', 'expired')
+      if (refresh) localStorage.setItem('refresh_token', 'denied')
+      vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError') })
+      vi.spyOn(sessionStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError') })
+      vi.spyOn(await import('@/api/tokenRefresh'), 'refreshAuthTokens').mockRejectedValueOnce(new Error('denied'))
+      apiClient.defaults.adapter = vi.fn(config => Promise.reject({ config, response: { status: 401 } }))
+      await expect(apiClient.get('/auth/me')).rejects.toMatchObject({ status: 401 })
+      expect(localStorage.getItem('auth_token')).toBeNull()
+      expect(localStorage.getItem('refresh_token')).toBeNull()
+      expect(localStorage.getItem('unrelated')).toBe('stay')
+    })
+
+    it('blocks further dispatch if 401 cleanup fails in a read-only tab', async () => {
+      const session = await import('@/api/session')
+      let current = true
+      session.bindSessionGuard(() => current, () => { current = false })
+      session.publishSession('old', { id: 7 })
+      vi.spyOn(localStorage, 'removeItem').mockImplementation(() => { throw new Error('denied') })
+      vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('denied') })
+      const adapter = vi.fn(config => Promise.reject({ config, response: { status: 401 } }))
+      apiClient.defaults.adapter = adapter
+      await expect(apiClient.get('/auth/me')).rejects.toThrow('denied')
+      await expect(apiClient.post('/redeem')).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+      expect(adapter).toHaveBeenCalledTimes(1)
+      expect(sessionStorage.getItem('auth_expired')).toBeNull()
+    })
+
+    it('does not spend a rotated RT on a late 401 with the same access token', async () => {
+      const refresh = vi.spyOn(await import('@/api/tokenRefresh'), 'refreshAuthTokens')
+      localStorage.setItem('auth_token', 'same')
+      localStorage.setItem('refresh_token', 'old')
+      apiClient.defaults.adapter = vi.fn(config => {
+        localStorage.setItem('refresh_token', 'new')
+        return Promise.reject({ config, response: { status: 401 } })
+      })
+      await expect(apiClient.get('/auth/me')).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+      expect(refresh).not.toHaveBeenCalled()
+      expect(localStorage.getItem('refresh_token')).toBe('new')
+    })
+
     it('无 refresh_token 时 401 清除 localStorage', async () => {
       localStorage.setItem('auth_token', 'expired-token')
       // 不设置 refresh_token

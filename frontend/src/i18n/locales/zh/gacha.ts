@@ -59,6 +59,8 @@ export default {
     share: {
       invalidSession: '本机登录信息不完整，请重新登录。',
       recover: '返回登录页',
+      cleanupFailed: '未能完整退出。此浏览器可能仍保留登录信息，请允许本站删除数据后重试。',
+      retryCleanup: '重试退出',
       recoveryFailed: '浏览器无法更新登录信息。请允许本站存储数据后重试。',
       previewChanged: '战绩图已更新，尚未保存或复制。请确认新图后再次操作。',
       zeroCredit: '缺货 · 折算 ¥0',
