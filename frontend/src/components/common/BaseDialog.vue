@@ -65,6 +65,7 @@ interface Props {
   show: boolean
   title: string
   width?: DialogWidth
+  trapFocus?: boolean
   closeOnEscape?: boolean
   closeOnClickOutside?: boolean
   showCloseButton?: boolean
@@ -110,9 +111,19 @@ const handleClose = () => {
   }
 }
 
-const handleEscape = (event: KeyboardEvent) => {
-  if (props.show && props.closeOnEscape && event.key === 'Escape' && [...openDialogs].pop() === dialogId) {
-    emit('close')
+const handleKey = (event: KeyboardEvent) => {
+  if (!props.show || [...openDialogs].pop() !== dialogId) return
+  if (props.closeOnEscape && event.key === 'Escape') emit('close')
+  if (!props.trapFocus || event.key !== 'Tab' || !dialogRef.value) return
+  const items = dialogRef.value.querySelectorAll<HTMLElement>(
+    'button:enabled, [href], input:enabled, select:enabled, textarea:enabled, [tabindex]:not([tabindex="-1"])'
+  )
+  const first = items[0]
+  const last = items[items.length - 1]
+  if (!dialogRef.value.contains(document.activeElement) || document.activeElement === (event.shiftKey ? first : last)) {
+    event.preventDefault()
+    const target = event.shiftKey ? last : first
+    target?.focus()
   }
 }
 
@@ -156,11 +167,11 @@ watch(
 )
 
 onMounted(() => {
-  document.addEventListener('keydown', handleEscape)
+  document.addEventListener('keydown', handleKey)
 })
 
 onUnmounted(() => {
-  document.removeEventListener('keydown', handleEscape)
+  document.removeEventListener('keydown', handleKey)
   // 确保组件卸载时移除滚动锁定
   updateScrollLock(false)
 })

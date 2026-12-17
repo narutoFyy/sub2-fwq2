@@ -14,7 +14,6 @@ const {
   getPublicSettingsMock,
   sendVerifyCodeMock,
   sendPendingOAuthVerifyCodeMock,
-  persistOAuthTokenContextMock,
   apiClientPostMock,
   authStoreState,
   createTurnstileResetMock,
@@ -30,7 +29,6 @@ const {
   getPublicSettingsMock: vi.fn(),
   sendVerifyCodeMock: vi.fn(),
   sendPendingOAuthVerifyCodeMock: vi.fn(),
-  persistOAuthTokenContextMock: vi.fn(),
   apiClientPostMock: vi.fn(),
   createTurnstileResetMock: vi.fn(),
   verifyActionMock: vi.fn(),
@@ -94,7 +92,6 @@ vi.mock('@/api/auth', async () => {
     getPublicSettings: (...args: any[]) => getPublicSettingsMock(...args),
     sendVerifyCode: (...args: any[]) => sendVerifyCodeMock(...args),
     sendPendingOAuthVerifyCode: (...args: any[]) => sendPendingOAuthVerifyCodeMock(...args),
-    persistOAuthTokenContext: (...args: any[]) => persistOAuthTokenContextMock(...args),
   }
 })
 
@@ -116,7 +113,6 @@ describe('EmailVerifyView', () => {
     getPublicSettingsMock.mockReset()
     sendVerifyCodeMock.mockReset()
     sendPendingOAuthVerifyCodeMock.mockReset()
-    persistOAuthTokenContextMock.mockReset()
     apiClientPostMock.mockReset()
     createTurnstileResetMock.mockReset()
     verifyActionMock.mockReset()
@@ -595,13 +591,13 @@ describe('EmailVerifyView', () => {
       verify_code: '123456',
       aff_code: 'AFF123',
     })
-    expect(persistOAuthTokenContextMock).toHaveBeenCalledWith({
+    expect(setTokenMock).toHaveBeenCalledWith('oauth-access-token', {
       access_token: 'oauth-access-token',
       refresh_token: 'oauth-refresh-token',
       expires_in: 3600,
       token_type: 'Bearer',
     })
-    expect(setTokenMock).toHaveBeenCalledWith('oauth-access-token')
+    expect(setTokenMock).toHaveBeenCalledWith('oauth-access-token', expect.objectContaining({ access_token: 'oauth-access-token' }))
     expect(clearPendingAuthSessionMock).toHaveBeenCalled()
     expect(pushMock).toHaveBeenCalledWith('/profile')
     expect(registerMock).not.toHaveBeenCalled()
@@ -676,7 +672,7 @@ describe('EmailVerifyView', () => {
       verify_code: '123456',
       turnstile_token: 'create-token',
     })
-    expect(setTokenMock).toHaveBeenCalledWith('oauth-access-token')
+    expect(setTokenMock).toHaveBeenCalledWith('oauth-access-token', expect.objectContaining({ access_token: 'oauth-access-token' }))
   })
 
   it('resets the pending oauth create-account turnstile after submit failure', async () => {
@@ -795,7 +791,7 @@ describe('EmailVerifyView', () => {
     })
     expect(pushMock).toHaveBeenCalledWith('/auth/oidc/callback')
     expect(setTokenMock).not.toHaveBeenCalled()
-    expect(persistOAuthTokenContextMock).not.toHaveBeenCalled()
+    expect(setTokenMock).not.toHaveBeenCalled()
     expect(clearPendingAuthSessionMock).not.toHaveBeenCalled()
     expect(showSuccessMock).not.toHaveBeenCalled()
   })

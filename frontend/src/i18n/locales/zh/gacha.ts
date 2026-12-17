@@ -62,6 +62,8 @@ export default {
       title: '战绩分享图',
       hint: '图片含个人邀请链接。可保存或长按图片，再自行分享。',
       noLink: '邀请链接暂不可用，已生成纯战绩图。',
+      unavailable: '本次战绩已失效，无法分享。',
+      unverified: '暂时无法核实战绩，请重试。',
       failed: '图片生成失败，请重试',
       retry: '重新生成',
       loading: '正在本机生成图片…',

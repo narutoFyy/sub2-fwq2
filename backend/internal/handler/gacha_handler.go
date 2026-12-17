@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"net/http"
+
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -23,12 +25,39 @@ type gachaDrawRequest struct {
 
 // Status GET /api/v1/gacha/status
 func (h *GachaHandler) Status(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok {
 		response.Unauthorized(c, "User not authenticated")
 		return
 	}
 	status, err := h.gachaService.Status(c.Request.Context(), subject.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, status)
+}
+
+// ShareStatus POST /api/v1/gacha/share-check (read-only, authenticated).
+func (h *GachaHandler) ShareStatus(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024)
+	var req struct {
+		Batch string  `json:"batch_id" binding:"max=40"`
+		IDs   []int64 `json:"draw_ids" binding:"max=10,dive,gt=0"`
+	}
+	if c.ShouldBindJSON(&req) != nil || (len(req.IDs) == 0) != (req.Batch == "") ||
+		(len(req.IDs) != 0 && len(req.IDs) != 1 && len(req.IDs) != 10) {
+		response.BadRequest(c, "Invalid draw batch")
+		return
+	}
+	status, err := h.gachaService.ShareStatus(c.Request.Context(), subject.UserID, req.Batch, req.IDs)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

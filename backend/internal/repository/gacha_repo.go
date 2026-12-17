@@ -466,6 +466,29 @@ ORDER BY (rarity IN ('SSR','UR')) DESC, created_at DESC, id DESC LIMIT 24`)
 	return ids, nil
 }
 
+// ShareableDraws validates the exact submitted PK set, never scans an unindexed batch.
+// Zero-credit ordinary cards are still legitimate draw results. UR vouchers must still exist.
+func (r *gachaRepository) ShareableDraws(ctx context.Context, userID int64, batch string, ids []int64) (bool, error) {
+	if userID <= 0 || batch == "" || (len(ids) != 1 && len(ids) != 10) {
+		return false, nil
+	}
+	var valid bool
+	err := gachaScanRow(ctx, r.client, `
+SELECT count(DISTINCT d.id) = $4 AND count(DISTINCT d.slot) = $4
+FROM gacha_draws d
+LEFT JOIN gacha_ur_vouchers v ON v.draw_id = d.id AND v.user_id = d.user_id
+WHERE d.id = ANY($1) AND d.user_id = $2 AND d.batch_id = $3
+  AND (($4 = 1 AND d.pool IN ('free','single')) OR ($4 = 10 AND d.pool = 'ten'))
+  AND d.slot BETWEEN 1 AND $4 AND d.status = 'granted' AND d.revoked_at IS NULL
+  AND d.card_id BETWEEN 1 AND 51 AND (
+    (d.rarity IN ('N','R','SR','SSR') AND NOT d.ur_converted AND d.reward_amount >= 0)
+    OR (d.rarity = 'UR' AND d.ur_converted AND d.reward_amount > 0 AND v.id IS NULL)
+    OR (d.rarity = 'UR' AND NOT d.ur_converted AND v.status IN ('pending','delivered')
+        AND v.recovery_requested_at IS NULL AND v.recovered_at IS NULL)
+  )`, []any{pq.Array(ids), userID, batch, len(ids)}, &valid)
+	return valid, err
+}
+
 func (r *gachaRepository) RecentWins(ctx context.Context) ([]service.GachaWin, error) {
 	ids, err := r.recentWinIDs(ctx)
 	if err != nil {

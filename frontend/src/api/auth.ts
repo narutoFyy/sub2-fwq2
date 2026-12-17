@@ -3,10 +3,13 @@
  * Handles user login, registration, and logout operations
  */
 
+import axios from 'axios'
+import { getAPIBaseURL } from './url'
 import { apiClient } from './client'
 import { refreshAuthTokens, type RefreshTokenResponse } from './tokenRefresh'
 export type { RefreshTokenResponse } from './tokenRefresh'
 import type {
+  ApiResponse,
   LoginRequest,
   RegisterRequest,
   AuthResponse,
@@ -69,29 +72,6 @@ export function isTotp2FARequired(response: LoginResponse): response is TotpLogi
 }
 
 /**
- * Store authentication token in localStorage
- */
-export function setAuthToken(token: string): void {
-  localStorage.setItem('auth_token', token)
-}
-
-/**
- * Store refresh token in localStorage
- */
-export function setRefreshToken(token: string): void {
-  localStorage.setItem('refresh_token', token)
-}
-
-/**
- * Store token expiration timestamp in localStorage
- * Converts expires_in (seconds) to absolute timestamp (milliseconds)
- */
-export function setTokenExpiresAt(expiresIn: number): void {
-  const expiresAt = Date.now() + expiresIn * 1000
-  localStorage.setItem('token_expires_at', String(expiresAt))
-}
-
-/**
  * Get authentication token from localStorage
  */
 export function getAuthToken(): string | null {
@@ -114,35 +94,12 @@ export function getTokenExpiresAt(): number | null {
 }
 
 /**
- * Clear authentication token from localStorage
- */
-export function clearAuthToken(): void {
-  localStorage.removeItem('auth_token')
-  localStorage.removeItem('refresh_token')
-  localStorage.removeItem('auth_user')
-  localStorage.removeItem('token_expires_at')
-}
-
-/**
  * User login
  * @param credentials - Email and password
  * @returns Authentication response with token and user data, or 2FA required response
  */
 export async function login(credentials: LoginRequest): Promise<LoginResponse> {
   const { data } = await apiClient.post<LoginResponse>('/auth/login', credentials)
-
-  // Only store token if 2FA is not required
-  if (!isTotp2FARequired(data)) {
-    setAuthToken(data.access_token)
-    if (data.refresh_token) {
-      setRefreshToken(data.refresh_token)
-    }
-    if (data.expires_in) {
-      setTokenExpiresAt(data.expires_in)
-    }
-    localStorage.setItem('auth_user', JSON.stringify(data.user))
-  }
-
   return data
 }
 
@@ -153,17 +110,6 @@ export async function login(credentials: LoginRequest): Promise<LoginResponse> {
  */
 export async function login2FA(request: TotpLogin2FARequest): Promise<AuthResponse> {
   const { data } = await apiClient.post<AuthResponse>('/auth/login/2fa', request)
-
-  // Store token and user data
-  setAuthToken(data.access_token)
-  if (data.refresh_token) {
-    setRefreshToken(data.refresh_token)
-  }
-  if (data.expires_in) {
-    setTokenExpiresAt(data.expires_in)
-  }
-  localStorage.setItem('auth_user', JSON.stringify(data.user))
-
   return data
 }
 
@@ -174,17 +120,6 @@ export async function login2FA(request: TotpLogin2FARequest): Promise<AuthRespon
  */
 export async function register(userData: RegisterRequest): Promise<AuthResponse> {
   const { data } = await apiClient.post<AuthResponse>('/auth/register', userData)
-
-  // Store token and user data
-  setAuthToken(data.access_token)
-  if (data.refresh_token) {
-    setRefreshToken(data.refresh_token)
-  }
-  if (data.expires_in) {
-    setTokenExpiresAt(data.expires_in)
-  }
-  localStorage.setItem('auth_user', JSON.stringify(data.user))
-
   return data
 }
 
@@ -192,13 +127,22 @@ export async function register(userData: RegisterRequest): Promise<AuthResponse>
  * Get current authenticated user
  * @returns User profile data
  */
-export async function getCurrentUser() {
+export async function getCurrentUser(candidate?: string) {
+  // Resolve an OAuth candidate privately. Never put an unverified token in shared storage,
+  // attach the prior account's token, or run its 401 refresh/cleanup interceptors.
+  if (candidate) {
+    const { data } = await axios.get<ApiResponse<CurrentUserResponse>>(`${getAPIBaseURL()}/auth/me`, {
+      headers: { Authorization: `Bearer ${candidate}` }, timeout: 30000, withCredentials: true
+    })
+    if (data.code !== 0 || !data.data?.id) throw new Error('Invalid authentication response')
+    return { data: data.data }
+  }
   return apiClient.get<CurrentUserResponse>('/auth/me')
 }
 
 /**
  * User logout
- * Clears authentication token and user data from localStorage
+ * The store clears local state after verifying the originating session.
  * Optionally revokes the refresh token on the server
  */
 export async function logout(): Promise<void> {
@@ -212,8 +156,6 @@ export async function logout(): Promise<void> {
       // Ignore errors - we still want to clear local state
     }
   }
-
-  clearAuthToken()
 }
 
 /**
@@ -303,15 +245,6 @@ export function hasPendingOAuthSuggestedProfile(
   >
 ): boolean {
   return Boolean(completion.suggested_display_name || completion.suggested_avatar_url)
-}
-
-export function persistOAuthTokenContext(tokens: Partial<OAuthTokenResponse>): void {
-  if (tokens.refresh_token) {
-    setRefreshToken(tokens.refresh_token)
-  }
-  if (tokens.expires_in) {
-    setTokenExpiresAt(tokens.expires_in)
-  }
 }
 
 export async function prepareOAuthBindAccessTokenCookie(): Promise<void> {
@@ -687,13 +620,9 @@ export const authAPI = {
   getCurrentUser,
   logout,
   isAuthenticated,
-  setAuthToken,
-  setRefreshToken,
-  setTokenExpiresAt,
   getAuthToken,
   getRefreshToken,
   getTokenExpiresAt,
-  clearAuthToken,
   getPublicSettings,
   sendVerifyCode,
   sendPendingOAuthVerifyCode,

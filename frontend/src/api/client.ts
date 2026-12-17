@@ -12,7 +12,8 @@ import {
   shouldMarkAdminUIRequest,
   shouldMarkUserUIRequest,
 } from './adminUIRequest'
-import { getStoredUserID, refreshAuthTokens } from './tokenRefresh'
+import { readSession, removeSession, sessionCurrent } from './session'
+import { refreshAuthTokens } from './tokenRefresh'
 import { getAPIBaseURL } from './url'
 export { buildApiUrl, buildGatewayUrl } from './url'
 
@@ -40,7 +41,7 @@ const getUserTimezone = (): string => {
 
 interface SessionRequest extends InternalAxiosRequestConfig {
   _retry?: boolean
-  _userID?: number | null
+  _session?: string
 }
 
 const sessionChangedError = () => ({
@@ -51,16 +52,13 @@ const sessionChangedError = () => ({
 
 apiClient.interceptors.request.use(
   (config: SessionRequest) => {
-    // Attach token from localStorage
-    const token = localStorage.getItem('auth_token')
-    const owner = token ? getStoredUserID() : null
-    if (config._retry && config._userID !== undefined && config._userID !== owner) {
-      return Promise.reject(sessionChangedError())
+    // Pin the first dispatch as well as retries, including requests started while anonymous.
+    const session = readSession()
+    if (!sessionCurrent(session) || (config._session !== undefined && config._session !== session.key)) {
+      throw sessionChangedError()
     }
-    if (token && config.headers) {
-      config._userID = owner
-      config.headers.Authorization = `Bearer ${token}`
-    }
+    config._session = session.key
+    if (session.token) config.headers.Authorization = `Bearer ${session.token}`
 
     // Attach locale for backend translations
     if (config.headers) {
@@ -87,9 +85,9 @@ apiClient.interceptors.request.use(
 
     return config
   },
-  (error) => {
-    return Promise.reject(error)
-  }
+  (error) => { throw error },
+  // Capture the initiating tab before a login can finish in another microtask.
+  { synchronous: true }
 )
 
 // ==================== Response Interceptor ====================
@@ -103,6 +101,11 @@ const parseRetryAfterSeconds = (headers: unknown): number | undefined => {
 
 apiClient.interceptors.response.use(
   (response: AxiosResponse) => {
+    const key = (response.config as SessionRequest)?._session
+    if (key !== undefined) {
+      const current = readSession()
+      if (!sessionCurrent(current) || key !== current.key) return Promise.reject(sessionChangedError())
+    }
     // Unwrap standard API response format { code, message, data }
     const apiResponse = response.data as ApiResponse<unknown>
     if (apiResponse && typeof apiResponse === 'object' && 'code' in apiResponse) {
@@ -187,16 +190,16 @@ apiClient.interceptors.response.use(
       // This handles TOKEN_EXPIRED, INVALID_TOKEN, TOKEN_REVOKED, etc.
       if (status === 401 && !originalRequest._retry) {
         // A late 401 must neither clear a different user's session nor retry as that user.
-        if (originalRequest._userID !== undefined && originalRequest._userID !== getStoredUserID()) {
+        const session = readSession()
+        if (!sessionCurrent(session) || (originalRequest._session !== undefined && originalRequest._session !== session.key)) {
           return Promise.reject(sessionChangedError())
         }
-        const refreshToken = localStorage.getItem('refresh_token')
+        const refreshToken = session.token && localStorage.getItem('refresh_token')
         const isAuthEndpoint =
           url.includes('/auth/login') || url.includes('/auth/register') || url.includes('/auth/refresh')
 
         // If we have a refresh token and this is not an auth endpoint, try to refresh
         if (refreshToken && !isAuthEndpoint) {
-          const refreshSessionUser = localStorage.getItem('auth_user')
           originalRequest._retry = true
 
           try {
@@ -218,7 +221,7 @@ apiClient.interceptors.response.use(
             // its refresh was in flight (for example, when another tab signs in as another user).
             const sessionChanged =
               localStorage.getItem('refresh_token') !== refreshToken ||
-              localStorage.getItem('auth_user') !== refreshSessionUser
+              readSession().key !== session.key || !sessionCurrent()
             if (sessionChanged) {
               return Promise.reject(sessionChangedError())
             }
@@ -235,10 +238,7 @@ apiClient.interceptors.response.use(
             }
 
             // Clear tokens and redirect to login
-            localStorage.removeItem('auth_token')
-            localStorage.removeItem('refresh_token')
-            localStorage.removeItem('auth_user')
-            localStorage.removeItem('token_expires_at')
+            removeSession()
             sessionStorage.setItem('auth_expired', '1')
 
             if (!window.location.pathname.includes('/login')) {
@@ -253,7 +253,7 @@ apiClient.interceptors.response.use(
           }
         }
 
-        // No refresh token or is auth endpoint - clear auth and redirect
+        // A failed login attempt must not sign out an existing session.
         const hasToken = !!localStorage.getItem('auth_token')
         const headers = error.config?.headers as Record<string, unknown> | undefined
         const authHeader = headers?.Authorization ?? headers?.authorization
@@ -264,10 +264,7 @@ apiClient.interceptors.response.use(
               ? authHeader.length > 0
               : !!authHeader
 
-        localStorage.removeItem('auth_token')
-        localStorage.removeItem('refresh_token')
-        localStorage.removeItem('auth_user')
-        localStorage.removeItem('token_expires_at')
+        if (hasToken && !isAuthEndpoint) removeSession()
         if ((hasToken || sentAuth) && !isAuthEndpoint) {
           sessionStorage.setItem('auth_expired', '1')
         }

@@ -3,20 +3,30 @@ import { useI18n } from 'vue-i18n'
 import type { GachaStatus } from '@/api/gacha'
 import { yuan } from '../useGacha'
 
+// Rollouts may still route to nodes without registration-switch, pause and cap checks.
+export function inviteAmounts(s: GachaStatus | null) {
+  const r = s?.rules
+  const cap = r?.invite_daily_cap
+  const today = s?.invite_register_today
+  const paused = s?.invite_register_paused
+  if (!s?.enabled || !r?.invite_enabled || typeof cap !== 'number' || !Number.isSafeInteger(cap) || cap < 0 ||
+    typeof today !== 'number' || !Number.isSafeInteger(today) || today < 0 || typeof paused !== 'boolean' ||
+    !Number.isFinite(r.invite_paid_threshold) || r.invite_paid_threshold < 0) return null
+  const signup = r.invite_register_tickets
+  const paid = r.invite_paid_tickets
+  if (!(signup > 0 || paid > 0)) return null
+  const left = Math.max(0, cap - today)
+  const register = signup > 0 && !paused ? (cap > 0 ? Math.min(signup, left) : signup) : 0
+  return { r, signup, paid, cap, left, paused, register, canInvite: register > 0 || paid > 0 }
+}
+
 /** Only signup grants are capped. Paid grants use the invitee's cumulative actual payments. */
 export function useInviteTerms(read: () => GachaStatus | null, available: () => boolean) {
   const { t } = useI18n()
   return computed(() => {
-    const s = read()
-    const r = s?.rules
-    if (!s?.enabled || !available() || !r?.invite_enabled) return null
-    const signup = r.invite_register_tickets
-    const paid = r.invite_paid_tickets
-    if (!(signup > 0 || paid > 0)) return null
-    const cap = r.invite_daily_cap ?? 0
-    const left = Math.max(0, cap - (s.invite_register_today ?? 0))
-    const paused = s.invite_register_paused
-    const register = signup > 0 && !paused ? (cap > 0 ? Math.min(signup, left) : signup) : 0
+    const amounts = inviteAmounts(read())
+    if (!amounts || !available()) return null
+    const { r, signup, paid, cap, left, paused, register, canInvite } = amounts
     let limit = ''
     if (signup > 0) {
       if (paused) limit = t('gacha.progress.paused')
@@ -30,7 +40,7 @@ export function useInviteTerms(read: () => GachaStatus | null, available: () => 
         ? t(key, { n: paid, min: yuan(r.invite_paid_threshold) }, paid)
         : t('gacha.progress.anyPayment', { n: paid }, paid))
     }
-    return { register, limit, lines, canInvite: register > 0 || paid > 0 }
+    return { register, limit, lines, canInvite }
   })
 }
 

@@ -2,6 +2,7 @@
   <Teleport to="body">
     <div
       class="tb"
+      :inert="blocked"
       :class="[`tb--${phase}`, { 'is-instant': instant }]"
       role="dialog"
       aria-modal="true"
@@ -118,6 +119,7 @@ const props = defineProps<{
   cards: GachaDrawRecord[]
   totalReward: number
   canAgain: boolean
+  blocked?: boolean
 }>()
 
 const emit = defineEmits<{ (e: 'share'): void; (e: 'close'): void; (e: 'again'): void }>()
@@ -347,7 +349,7 @@ function closeViewer() {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (viewing.value !== null) return
+  if (props.blocked || viewing.value !== null) return
   if (phase.value === 'pack' && (e.key === ' ' || e.key === 'Enter')) {
     e.preventDefault()
     packFx.value?.tear()

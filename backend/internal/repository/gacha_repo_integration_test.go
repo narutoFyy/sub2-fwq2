@@ -241,6 +241,28 @@ func TestGachaRepository_RefundClawbackRevokesTicketsDrawsAndVoucher(t *testing.
 	require.NoError(t, err)
 	require.Len(t, wins, 8)
 	require.Equal(t, service.GachaWin{CardID: 51, Rarity: "UR"}, wins[0])
+	ids := make([]int64, 0, 10)
+	for _, record := range res.Records {
+		ids = append(ids, record.ID)
+	}
+	batch := res.Records[0].BatchID
+	check := func(uid int64, key string, draws []int64, want bool) {
+		t.Helper()
+		valid, checkErr := feed.ShareableDraws(ctx, uid, key, draws)
+		require.NoError(t, checkErr)
+		require.Equal(t, want, valid)
+	}
+	check(u.ID, batch, ids, true)
+	check(u.ID+1, batch, ids, false)
+	check(u.ID, "stale", ids, false)
+	check(u.ID, batch, ids[:1], false)
+	check(u.ID, batch, append([]int64{ids[1]}, ids[1:]...), false)
+	_, err = client.ExecContext(ctx, `UPDATE gacha_ur_vouchers SET recovery_requested_at=NOW() WHERE draw_id=$1`, ids[9])
+	require.NoError(t, err)
+	check(u.ID, batch, ids, false)
+	_, err = client.ExecContext(ctx, `UPDATE gacha_ur_vouchers SET recovery_requested_at=NULL WHERE draw_id=$1`, ids[9])
+	require.NoError(t, err)
+	check(u.ID, batch, ids, true)
 	// 用户先花掉一部分
 	_, err = client.ExecContext(ctx, `UPDATE users SET balance = 0.5 WHERE id = $1`, u.ID)
 	require.NoError(t, err)
@@ -256,6 +278,7 @@ func TestGachaRepository_RefundClawbackRevokesTicketsDrawsAndVoucher(t *testing.
 	wins, err = feed.RecentWins(ctx)
 	require.NoError(t, err)
 	require.Empty(t, wins, "refund on a separate repository must take effect before cache expiry")
+	check(u.ID, batch, ids, false)
 	require.InDelta(t, -1.3, querySingleFloat(t, ctx, client, `SELECT balance FROM users WHERE id = $1`, u.ID), 1e-9)
 
 	// 兑换码那一行被后台删了也照样能收回（幂等键用的是兑换码字符串）

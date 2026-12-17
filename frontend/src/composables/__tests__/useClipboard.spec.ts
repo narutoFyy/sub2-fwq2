@@ -111,6 +111,18 @@ describe('useClipboard', () => {
     expect(document.execCommand).toHaveBeenCalledWith('copy')
   })
 
+  it('does not fall back after the account changed during a native permission request', async () => {
+    let allowed = true
+    vi.mocked(navigator.clipboard.writeText).mockImplementationOnce(async () => {
+      allowed = false
+      throw new Error('Permission denied')
+    })
+    Object.defineProperty(document, 'execCommand', { configurable: true, writable: true, value: vi.fn() })
+    const { copyToClipboard } = useClipboard()
+    expect(await copyToClipboard('synthetic', undefined, () => allowed)).toBe(false)
+    expect(document.execCommand).not.toHaveBeenCalled()
+  })
+
   it('非安全上下文使用 fallback', async () => {
     Object.defineProperty(window, 'isSecureContext', { value: false, writable: true })
 

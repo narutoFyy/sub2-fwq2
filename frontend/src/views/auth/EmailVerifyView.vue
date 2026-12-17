@@ -194,7 +194,6 @@ import Icon from '@/components/icons/Icon.vue'
 import TurnstileWidget from '@/components/CaptchaChallenge.vue'
 import { useAuthStore, useAppStore } from '@/stores'
 import {
-  persistOAuthTokenContext,
   getPublicSettings,
   isOAuthLoginCompletion,
   type PendingOAuthSendVerifyCodeResponse,
@@ -726,8 +725,7 @@ async function handleVerify(): Promise<void> {
         throw new Error(t('auth.verifyFailed'))
       }
 
-      persistOAuthTokenContext(data)
-      await authStore.setToken(data.access_token)
+      await authStore.setToken(data.access_token, data)
       authStore.clearPendingAuthSession?.()
     } else {
       // Register with verification code

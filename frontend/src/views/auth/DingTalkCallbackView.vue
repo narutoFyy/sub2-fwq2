@@ -249,7 +249,6 @@ import {
   getOAuthCompletionKind,
   isOAuthLoginCompletion,
   login2FA,
-  persistOAuthTokenContext,
   type OAuthAdoptionDecision,
   type OAuthTokenResponse,
   type PendingOAuthExchangeResponse
@@ -582,8 +581,7 @@ async function finalizeCompletion(completion: PendingOAuthExchangeResponse, redi
     throw new Error(t('auth.dingtalk.callbackMissingToken'))
   }
 
-  persistOAuthTokenContext(completion)
-  await authStore.setToken(completion.access_token)
+  await authStore.setToken(completion.access_token, completion)
   clearAllAffiliateReferralCodes()
   appStore.showSuccess(t('auth.loginSuccess'))
   await router.replace(redirect)
@@ -738,7 +736,7 @@ async function handleSubmitTotpChallenge() {
       temp_token: totpTempToken.value,
       totp_code: code
     })
-    await authStore.setToken(completion.access_token)
+    await authStore.setToken(completion.access_token, completion)
     clearAllAffiliateReferralCodes()
     appStore.showSuccess(t('auth.loginSuccess'))
     await router.replace(redirectTo.value)
@@ -761,8 +759,7 @@ onMounted(async () => {
 
   try {
     if (legacyLogin) {
-      persistOAuthTokenContext(legacyLogin)
-      await authStore.setToken(legacyLogin.access_token)
+      await authStore.setToken(legacyLogin.access_token, legacyLogin)
       clearAllAffiliateReferralCodes()
       appStore.showSuccess(t('auth.loginSuccess'))
       await router.replace(redirect)

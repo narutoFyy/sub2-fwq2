@@ -486,3 +486,33 @@ func TestGachaWinWireFields(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `{"card_id":51,"rarity":"UR","reward":12.5,"ur_converted":true}`, string(raw))
 }
+
+func TestGachaShareStatusBypassesWarmNodeConfig(t *testing.T) {
+	cfg := enabledGachaConfig()
+	svc, repo, settings := newTestGachaService(t, &cfg)
+	repo.status = &GachaUserStatusData{TicketsAvailable: 10}
+	settings.values[SettingKeyAffiliateEnabled] = "true"
+	settings.values[SettingKeyRegistrationEnabled] = "true"
+	require.True(t, svc.Config(t.Context()).Enabled)
+	status, err := svc.ShareStatus(t.Context(), 1, "", nil)
+	require.NoError(t, err)
+	require.True(t, status.Rules.InviteEnabled)
+	require.False(t, status.ShareValid)
+	settings.values[SettingKeyRegistrationEnabled] = "false"
+	status, err = svc.ShareStatus(t.Context(), 1, "", nil)
+	require.NoError(t, err)
+	require.False(t, status.Rules.InviteEnabled)
+	settings.values[SettingKeyRegistrationEnabled] = "true"
+	cfg.Enabled = false
+	raw, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	settings.values[SettingKeyGachaConfig] = string(raw)
+	require.True(t, svc.Config(t.Context()).Enabled)
+	status, err = svc.ShareStatus(t.Context(), 1, "", nil)
+	require.NoError(t, err)
+	require.False(t, status.Enabled)
+	require.False(t, status.Rules.InviteEnabled)
+	settings.values[SettingKeyGachaConfig] = "bad"
+	_, err = svc.ShareStatus(t.Context(), 1, "", nil)
+	require.Error(t, err)
+}

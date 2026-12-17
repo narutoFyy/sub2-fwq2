@@ -40,6 +40,45 @@ describe('API Client', () => {
       )
     })
 
+    it.each(['/redeem', '/gacha/draw'])('rejects the first %s POST before a delayed storage event', async url => {
+      const session = await import('@/api/session')
+      session.publishSession('A', { id: 7 }, 'refresh-A')
+      const expected = session.readSession().key
+      session.bindSessionGuard(snapshot => snapshot.key === expected)
+      const adapter = vi.fn().mockImplementation(async config => ({ config, status: 200, data: { code: 0 } }))
+      apiClient.defaults.adapter = adapter
+      localStorage.setItem('auth_token', 'rotated-A')
+      await apiClient.post(url)
+      expect(adapter.mock.calls[0][0].headers.Authorization).toBe('Bearer rotated-A')
+      session.publishSession('B', { id: 8 }, 'refresh-B')
+      await expect(apiClient.post(url)).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+      expect(adapter).toHaveBeenCalledTimes(1)
+      expect(localStorage.getItem('auth_token')).toBe('B')
+    })
+
+    it('captures anonymous at invocation even when a login commits in the same task', async () => {
+      const adapter = vi.fn().mockImplementation(config => Promise.reject({ config, response: { status: 401 } }))
+      apiClient.defaults.adapter = adapter
+      const pending = apiClient.get('/auth/me')
+      localStorage.setItem('auth_user', JSON.stringify({ id: 8 }))
+      localStorage.setItem('auth_token', 'new-login')
+      await expect(pending).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+      expect(adapter.mock.calls[0][0].headers.Authorization).toBeUndefined()
+      expect(localStorage.getItem('auth_token')).toBe('new-login')
+    })
+
+    it('blocks the legacy OAuth token/profile mismatch and a partially published session', async () => {
+      const adapter = vi.fn()
+      apiClient.defaults.adapter = adapter
+      localStorage.setItem('auth_user', JSON.stringify({ id: 7 }))
+      localStorage.setItem('auth_token', `test.${btoa(JSON.stringify({ user_id: 8 }))}.synthetic`)
+      await expect(apiClient.post('/redeem')).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+      localStorage.setItem('auth_user', JSON.stringify({ id: 8 }))
+      localStorage.setItem('auth_generation', 'switching')
+      await expect(apiClient.post('/redeem')).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+      expect(adapter).not.toHaveBeenCalled()
+    })
+
     it('自动附加 Authorization 头', async () => {
       localStorage.setItem('auth_token', 'my-jwt-token')
 
@@ -368,6 +407,22 @@ describe('API Client', () => {
       expect(localStorage.getItem('auth_user')).toBe(JSON.stringify({ id: 8 }))
       expect(localStorage.getItem('refresh_token')).toBe(canRefresh ? 'b-refresh' : null)
       expect(sessionStorage.getItem('auth_expired')).toBeNull()
+    })
+
+    it.each([false, true])('a late anonymous 401 cannot clear or retry as a new user (refresh=%s)', async refreshable => {
+      const refresh = vi.spyOn(await import('@/api/tokenRefresh'), 'refreshAuthTokens')
+      const adapter = vi.fn().mockImplementation(config => {
+        expect(config.headers.Authorization).toBeUndefined()
+        localStorage.setItem('auth_user', JSON.stringify({ id: 8 }))
+        localStorage.setItem('auth_token', 'B')
+        if (refreshable) localStorage.setItem('refresh_token', 'refresh-B')
+        return Promise.reject({ config, response: { status: 401 } })
+      })
+      apiClient.defaults.adapter = adapter
+      await expect(apiClient.get('/auth/me')).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
+      expect(refresh).not.toHaveBeenCalled()
+      expect(adapter).toHaveBeenCalledTimes(1)
+      expect(localStorage.getItem('auth_token')).toBe('B')
     })
 
     it('无 refresh_token 时 401 清除 localStorage', async () => {

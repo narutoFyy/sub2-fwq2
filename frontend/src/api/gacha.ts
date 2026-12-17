@@ -2,6 +2,7 @@
  * 每日抽卡接口（/api/v1/gacha）
  */
 
+import { sessionCurrent } from './session'
 import { apiClient } from './client'
 import { useAuthStore } from '@/stores/auth'
 import { getAffiliateDetail } from './user'
@@ -45,6 +46,7 @@ export interface GachaDrawRecord {
 export type GachaWin = Pick<GachaDrawRecord, 'card_id' | 'rarity' | 'reward' | 'ur_converted'>
 
 export interface GachaStatus {
+  share_valid?: boolean
   invite_register_today?: number
   invite_register_paused?: boolean
   enabled: boolean
@@ -145,6 +147,7 @@ export interface GachaInvitePage extends PaginatedResponse<GachaInviteRecord> {
 
 export interface GachaApi {
   getStatus(): Promise<GachaStatus>
+  checkShare(cards: GachaDrawRecord[]): Promise<GachaStatus>
   getRecentWins(): Promise<GachaWin[]>
   draw(mode: GachaDrawMode): Promise<GachaDrawResult>
   getHistory(page?: number, pageSize?: number): Promise<PaginatedResponse<GachaDrawRecord>>
@@ -161,6 +164,17 @@ export interface GachaApi {
 
 export async function getStatus(): Promise<GachaStatus> {
   const { data } = await apiClient.get<GachaStatus>('/gacha/status')
+  return data
+}
+
+/** No cards means check only current promotion rules. Never infer approval from an old status. */
+export async function checkShare(cards: GachaDrawRecord[]): Promise<GachaStatus> {
+  const owner = useAuthStore().user?.id
+  if (!owner || !sessionCurrent() || cards.some(c => c.user_id !== owner || c.batch_id !== cards[0].batch_id || c.status !== 'granted')) {
+    throw new Error('Invalid draw owner')
+  }
+  const body = cards.length ? { batch_id: cards[0].batch_id, draw_ids: cards.map(c => c.id) } : {}
+  const { data } = await apiClient.post<GachaStatus>('/gacha/share-check', body, { timeout: 5000 })
   return data
 }
 
@@ -211,9 +225,9 @@ export function inviteAvailable(): boolean {
 export async function getInviteLink(): Promise<string> {
   const auth = useAuthStore()
   const owner = auth.user?.id
-  if (!owner || !inviteAvailable()) throw new Error('invite unavailable')
+  if (!owner || !sessionCurrent() || !inviteAvailable()) throw new Error('invite unavailable')
   const detail = await getAffiliateDetail({ page: 1, page_size: 1 })
-  if (detail?.user_id !== owner || owner !== auth.user?.id || !inviteAvailable() || !detail.aff_code?.trim()) {
+  if (!sessionCurrent() || detail?.user_id !== owner || owner !== auth.user?.id || !inviteAvailable() || !detail.aff_code?.trim()) {
     throw new Error('invite unavailable')
   }
   return buildInviteLink(detail.aff_code)
@@ -221,6 +235,7 @@ export async function getInviteLink(): Promise<string> {
 
 export const gachaAPI: GachaApi = {
   getStatus,
+  checkShare,
   getRecentWins,
   draw,
   getHistory,

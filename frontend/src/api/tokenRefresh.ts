@@ -1,9 +1,9 @@
 import axios from 'axios'
 import type { ApiResponse } from '@/types'
+import { readSession, sessionCurrent, tokenMatchesOwner } from './session'
 import { getAPIBaseURL } from './url'
 
 const AUTH_TOKEN_KEY = 'auth_token'
-const AUTH_USER_KEY = 'auth_user'
 const REFRESH_TOKEN_KEY = 'refresh_token'
 const TOKEN_EXPIRES_AT_KEY = 'token_expires_at'
 const TOKEN_REFRESH_LOCK_NAME = 'sub2api-auth-token-refresh'
@@ -28,37 +28,32 @@ interface AuthSnapshot {
   accessToken: string | null
   refreshToken: string
   expiresAt: number
+  key: string
   userID: number | null
 }
 
-let inFlightRefresh: Promise<RefreshTokenResponse> | null = null
-
-export function getStoredUserID(): number | null {
-  const rawUser = localStorage.getItem(AUTH_USER_KEY)
-  if (!rawUser) {
-    return null
-  }
-
-  try {
-    const id = Number((JSON.parse(rawUser) as { id?: unknown }).id)
-    return Number.isFinite(id) && id > 0 ? id : null
-  } catch {
-    return null
-  }
-}
+const inFlight = new Map<string, Promise<RefreshTokenResponse>>()
 
 function readAuthSnapshot(): AuthSnapshot {
   const refreshToken = localStorage.getItem(REFRESH_TOKEN_KEY)
+  const session = readSession()
+  if (!sessionCurrent(session)) throw new Error('Session changed during token refresh')
   if (!refreshToken) {
     throw new Error('No refresh token available')
   }
 
   return {
-    accessToken: localStorage.getItem(AUTH_TOKEN_KEY),
+    accessToken: session.token,
     refreshToken,
     expiresAt: Number(localStorage.getItem(TOKEN_EXPIRES_AT_KEY)),
-    userID: getStoredUserID()
+    userID: session.owner,
+    key: session.key
   }
+}
+
+function sameSession(snapshot: AuthSnapshot): boolean {
+  const session = readSession()
+  return session.key === snapshot.key && sessionCurrent(session)
 }
 
 function readStoredTokenPair(snapshot: AuthSnapshot): RefreshTokenResponse | null {
@@ -71,7 +66,7 @@ function readStoredTokenPair(snapshot: AuthSnapshot): RefreshTokenResponse | nul
     !refreshToken ||
     !Number.isFinite(expiresAt) ||
     expiresAt <= Date.now() ||
-    getStoredUserID() !== snapshot.userID
+    !sameSession(snapshot)
   ) {
     return null
   }
@@ -113,7 +108,7 @@ async function waitForPeerRefresh(
   failedAccessToken?: string | null,
   deadline = Date.now() + PEER_REFRESH_WAIT_MS
 ): Promise<RefreshTokenResponse | null> {
-  while (Date.now() < deadline) {
+  while (sameSession(snapshot) && Date.now() < deadline) {
     const peerResult = readPeerRefreshResult(snapshot, failedAccessToken)
     if (peerResult) {
       return peerResult
@@ -154,7 +149,7 @@ async function requestTokenPair(
 
     if (
       localStorage.getItem(REFRESH_TOKEN_KEY) !== snapshot.refreshToken ||
-      getStoredUserID() !== snapshot.userID
+      !sameSession(snapshot)
     ) {
       const peerResult = readPeerRefreshResult(snapshot, failedAccessToken)
       if (peerResult) {
@@ -163,6 +158,7 @@ async function requestTokenPair(
       throw new Error('Session changed during token refresh')
     }
 
+    if (!tokenMatchesOwner(payload.data.access_token, snapshot.userID)) throw new Error('Invalid session owner')
     persistTokenPair(payload.data)
     return payload.data
   } catch (error) {
@@ -187,9 +183,9 @@ async function requestTokenPair(
   }
 }
 
-async function runRefresh(options: RefreshAuthTokensOptions): Promise<RefreshTokenResponse> {
-  const snapshot = readAuthSnapshot()
+async function runRefresh(snapshot: AuthSnapshot, options: RefreshAuthTokensOptions): Promise<RefreshTokenResponse> {
   const refresh = async (mayHaveUncoordinatedPeer = false): Promise<RefreshTokenResponse> => {
+    if (!sameSession(snapshot)) throw new Error('Session changed during token refresh')
     const peerResult = readPeerRefreshResult(snapshot, options.failedAccessToken)
     if (peerResult) {
       return peerResult
@@ -198,7 +194,7 @@ async function runRefresh(options: RefreshAuthTokensOptions): Promise<RefreshTok
   }
 
   if (typeof navigator !== 'undefined' && navigator.locks) {
-    return navigator.locks.request(TOKEN_REFRESH_LOCK_NAME, () => refresh(false))
+    return navigator.locks.request(`${TOKEN_REFRESH_LOCK_NAME}:${snapshot.key}`, () => refresh(false))
   }
 
   return refresh(true)
@@ -207,23 +203,23 @@ async function runRefresh(options: RefreshAuthTokensOptions): Promise<RefreshTok
 /**
  * Refresh and persist the browser session.
  *
- * Calls in the same document share one promise. Web Locks serialize refreshes across tabs, while
+ * Calls in the same session share one promise. Web Locks serialize refreshes across tabs, while
  * the token snapshot check adopts a peer's newly rotated token instead of logging the user out.
  */
 export function refreshAuthTokens(
   options: RefreshAuthTokensOptions = {}
 ): Promise<RefreshTokenResponse> {
-  if (inFlightRefresh) {
-    return inFlightRefresh
+  let snapshot: AuthSnapshot
+  try {
+    snapshot = readAuthSnapshot()
+  } catch (error) {
+    return Promise.reject(error)
   }
-
-  const pending = runRefresh(options)
-  inFlightRefresh = pending
-  const clearPending = (): void => {
-    if (inFlightRefresh === pending) {
-      inFlightRefresh = null
-    }
-  }
+  const current = inFlight.get(snapshot.key)
+  if (current) return current
+  const pending = runRefresh(snapshot, options)
+  inFlight.set(snapshot.key, pending)
+  const clearPending = () => { inFlight.delete(snapshot.key) }
   void pending.then(clearPending, clearPending)
   return pending
 }

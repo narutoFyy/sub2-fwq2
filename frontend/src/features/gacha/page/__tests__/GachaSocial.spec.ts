@@ -35,10 +35,11 @@ const record = {
 
 const status = () => ({
   enabled: true, free_eligible: true, tickets_available: 6, intro_dismissed: true, pity_count: 0, pity_threshold: 100,
-  rules: { invite_enabled: true, invite_register_tickets: 1, invite_paid_threshold: 10, invite_paid_tickets: 3 }
+  invite_register_today: 0, invite_register_paused: false,
+  rules: { invite_daily_cap: 0, invite_enabled: true, invite_register_tickets: 1, invite_paid_threshold: 10, invite_paid_tickets: 3 }
 } as GachaStatus)
 const api = {
-  getStatus: vi.fn(), draw: vi.fn(), getCollection: async () => [], getRecentWins: vi.fn(),
+  checkShare: vi.fn(), getStatus: vi.fn(), draw: vi.fn(), getCollection: async () => [], getRecentWins: vi.fn(),
   getInviteLink: vi.fn(), inviteAvailable: vi.fn()
 }
 function options(locale = 'zh') {
@@ -52,6 +53,7 @@ beforeEach(() => {
   owner.value = 1
   api.inviteAvailable.mockReturnValue(true)
   api.getStatus.mockResolvedValue(status())
+  api.checkShare.mockResolvedValue({ ...status(), share_valid: true })
   api.getInviteLink.mockResolvedValue('https://local.test/register?aff=ABCD')
   mocks.poster.mockResolvedValue(new Blob())
   mocks.flag.mockReturnValue(true)
@@ -78,7 +80,7 @@ it('shows only spendable tickets and uses live signup, paid and partial cap rule
   expect(api.getInviteLink).not.toHaveBeenCalled()
   await wrapper.get('button').trigger('click')
   await flushPromises()
-  expect(mocks.copy).toHaveBeenCalledWith('https://local.test/register?aff=ABCD', expect.any(String))
+  expect(mocks.copy).toHaveBeenCalledWith('https://local.test/register?aff=ABCD', expect.any(String), expect.any(Function))
   Object.assign(state.value.rules!, { invite_register_tickets: 4, invite_paid_tickets: 7, invite_paid_threshold: 13.75, invite_daily_cap: 5 })
   state.value.invite_register_today = 3
   await flushPromises()
@@ -169,10 +171,12 @@ it('only shares the completed draw on request and allows a retry after a failed 
   expect(dialog.text()).toContain('图片生成失败')
   await dialog.get('button').trigger('click')
   await flushPromises()
-  expect(dialog.get('a').attributes('download')).toBe('yf-mail-draw.png')
+  expect(dialog.findAll('button')).toHaveLength(2)
+  expect(dialog.find('a').exists()).toBe(false)
   expect(mocks.copy).not.toHaveBeenCalled()
   await dialog.get('button').trigger('click')
-  expect(mocks.copy).toHaveBeenCalledWith('https://local.test/register?aff=ABCD', expect.any(String))
+  await flushPromises()
+  expect(mocks.copy).toHaveBeenCalledWith('https://local.test/register?aff=ABCD', expect.any(String), expect.any(Function))
   dialog.unmount()
 })
 
@@ -193,8 +197,8 @@ it.each([true, false])('shares without a link when unavailable or disabled (enab
   await flushPromises()
   expect(api.getInviteLink).toHaveBeenCalledTimes(enabled ? 1 : 0)
   expect(mocks.poster).toHaveBeenCalledWith([record], '', 'zh', expect.any(Function))
-  expect(dialog.find('a').exists()).toBe(true)
-  expect(dialog.find('button').exists()).toBe(false)
+  expect(dialog.find('img').exists()).toBe(true)
+  expect(dialog.findAll('button')).toHaveLength(1)
   dialog.unmount()
   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:fixture')
 })
@@ -248,4 +252,108 @@ it('preserves fractional thresholds and small ledger amounts', () => {
   expect(yuan(12.345)).toBe('12.345')
   expect(formatReward(0.001)).toBe('¥0.001')
   expect(formatReward(0.1 + 0.2)).toBe('¥0.30')
+})
+
+it('fails closed on alternating legacy, current and unavailable status nodes', async () => {
+  vi.useFakeTimers()
+  const old = status()
+  delete old.rules!.invite_daily_cap
+  delete old.invite_register_today
+  delete old.invite_register_paused
+  api.getStatus.mockResolvedValueOnce(old).mockResolvedValueOnce(status()).mockRejectedValueOnce(new Error('offline'))
+  const page = shallowMount(GachaPage, { global: options() })
+  await flushPromises()
+  expect(page.getComponent(TenProgress).props('terms')).toBeNull()
+  await vi.advanceTimersByTimeAsync(30000)
+  expect(page.getComponent(TenProgress).props('terms')).toMatchObject({ canInvite: true })
+  await vi.advanceTimersByTimeAsync(30000)
+  expect(page.getComponent(TenProgress).props('terms')).toBeNull()
+  expect(page.getComponent(TenProgress).props('tickets')).toBe(6)
+  page.unmount()
+})
+
+it.each(['disabled', 'closed', 'capped', 'paused', 'old'])('removes stale promotion before copying or downloading (%s)', async condition => {
+  const fresh = status()
+  if (condition === 'disabled') fresh.enabled = false
+  if (condition === 'closed') fresh.rules!.invite_enabled = false
+  if (condition === 'old') delete fresh.invite_register_paused
+  if (condition === 'capped' || condition === 'paused') {
+    fresh.rules!.invite_paid_tickets = 0
+    fresh.rules!.invite_daily_cap = 1
+    if (condition === 'paused') fresh.invite_register_paused = true
+    else fresh.invite_register_today = 1
+  }
+  const dialog = mountDialog()
+  await flushPromises()
+  expect(dialog.html()).toContain('ABCD')
+  api.checkShare.mockResolvedValue({ ...fresh, share_valid: true })
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  await dialog.get('button.btn-secondary').trigger('click')
+  await flushPromises()
+  expect(mocks.copy).not.toHaveBeenCalled()
+  expect(dialog.html()).not.toContain('ABCD')
+  expect(mocks.poster).toHaveBeenLastCalledWith([record], '', 'zh', expect.any(Function))
+  expect(click).not.toHaveBeenCalled()
+  dialog.unmount()
+})
+
+it.each(['refund', 'legacy', 'failure'])('refuses revoked or unverified awards on save and removes the old image (%s)', async mode => {
+  const dialog = mountDialog()
+  await flushPromises()
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  if (mode === 'refund') api.checkShare.mockResolvedValue({ ...status(), share_valid: false })
+  else if (mode === 'legacy') api.checkShare.mockResolvedValue(status())
+  else api.checkShare.mockRejectedValue(new Error('404'))
+  await dialog.get('.btn-primary').trigger('click')
+  await flushPromises()
+  expect(click).not.toHaveBeenCalled()
+  expect(dialog.find('img').exists()).toBe(false)
+  expect(dialog.html()).not.toContain('ABCD')
+  expect(URL.revokeObjectURL).toHaveBeenCalled()
+  dialog.unmount()
+})
+
+it('refreshes an already open preview and revokes the blob after voucher cancellation', async () => {
+  vi.useFakeTimers()
+  const dialog = mountDialog()
+  await flushPromises()
+  expect(dialog.find('img').exists()).toBe(true)
+  api.checkShare.mockResolvedValue({ ...status(), share_valid: false })
+  await vi.advanceTimersByTimeAsync(30000)
+  expect(dialog.find('img').exists()).toBe(false)
+  expect(dialog.text()).toContain('战绩已失效')
+  dialog.unmount()
+})
+
+it('blocks background ten-pull actions, closes sharing cleanly and respects activity shutdown', async () => {
+  vi.useFakeTimers()
+  const ten = { ...status(), tickets_available: 20 }
+  const cards = Array.from({ length: 10 }, (_, i) => ({ ...record, id: i + 1, slot: i + 1 }))
+  api.getStatus.mockResolvedValue(ten)
+  api.draw.mockResolvedValue({ ...ten, cards, total_reward: 50 })
+  const page = shallowMount(GachaPage, { global: options() })
+  await flushPromises()
+  await page.get('[mode="ten"]').trigger('click')
+  await flushPromises()
+  const board = page.getComponent(TenPullReveal)
+  board.vm.$emit('share')
+  await flushPromises()
+  expect(board.props('blocked')).toBe(true)
+  board.vm.$emit('again')
+  board.vm.$emit('close')
+  await flushPromises()
+  expect(api.draw).toHaveBeenCalledTimes(1)
+  page.getComponent(ShareDialog).vm.$emit('close')
+  api.getStatus.mockResolvedValue({ ...ten, enabled: false })
+  await vi.advanceTimersByTimeAsync(30000)
+  expect(board.props('canAgain')).toBe(false)
+  board.vm.$emit('again')
+  expect(api.draw).toHaveBeenCalledTimes(1)
+  board.vm.$emit('close')
+  await flushPromises()
+  api.getStatus.mockResolvedValue(ten)
+  await vi.advanceTimersByTimeAsync(30000)
+  await page.get('[mode="ten"]').trigger('click')
+  expect(api.draw).toHaveBeenCalledTimes(2)
+  page.unmount()
 })

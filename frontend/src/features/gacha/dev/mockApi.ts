@@ -39,6 +39,7 @@ const RULES: GachaPublicRules = {
   tickets_per_user_month_cap: 60,
   ticket_validity_days: 30,
   invite_enabled: true,
+  invite_daily_cap: 0,
   invite_register_tickets: 1,
   invite_paid_threshold: 10,
   invite_paid_tickets: 3,
@@ -213,9 +214,14 @@ export function createMockGachaApi(): MockGachaApi {
         next_reset_at: new Date(new Date().setHours(24, 0, 0, 0)).toISOString(),
         pools: { free: FREE, single: SINGLE, guaranteed: GUARANTEED },
         rules: RULES,
+        invite_register_today: 0,
+        invite_register_paused: false,
         invite_tickets: 4
       }
       return delay(status, 200)
+    },
+    async checkShare(cards) {
+      return { ...await this.getStatus(), share_valid: cards.length > 0 && cards.every(c => c.status === 'granted') }
     },
     draw(mode) {
       const cards: GachaDrawRecord[] = []

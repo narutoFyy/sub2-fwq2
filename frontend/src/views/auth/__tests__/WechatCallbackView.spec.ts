@@ -304,9 +304,10 @@ describe('WechatCallbackView', () => {
     await flushPromises()
 
     expect(exchangePendingOAuthCompletionMock).not.toHaveBeenCalled()
-    expect(setTokenMock).toHaveBeenCalledWith('legacy-access-token')
-    expect(localStorage.getItem('refresh_token')).toBe('legacy-refresh-token')
-    expect(localStorage.getItem('token_expires_at')).not.toBeNull()
+    expect(setTokenMock).toHaveBeenCalledWith('legacy-access-token', expect.objectContaining({ access_token: 'legacy-access-token' }))
+    expect(setTokenMock).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ refresh_token: 'legacy-refresh-token' }))
+    expect(localStorage.getItem('refresh_token')).toBeNull()
+    expect(localStorage.getItem('token_expires_at')).toBeNull()
     expect(showSuccessMock).toHaveBeenCalledWith('Login success')
     expect(replaceMock).toHaveBeenCalledWith('/legacy-dashboard')
   })
@@ -352,7 +353,7 @@ describe('WechatCallbackView', () => {
       adopt_display_name: true,
       adopt_avatar: true,
     })
-    expect(setTokenMock).toHaveBeenCalledWith('legacy-access-token')
+    expect(setTokenMock).toHaveBeenCalledWith('legacy-access-token', expect.objectContaining({ access_token: 'legacy-access-token' }))
     expect(replaceMock).toHaveBeenCalledWith('/legacy-invite')
   })
 
@@ -431,9 +432,10 @@ describe('WechatCallbackView', () => {
       adoptDisplayName: true,
       adoptAvatar: false,
     })
-    expect(setTokenMock).toHaveBeenCalledWith('wechat-access-token')
+    expect(setTokenMock).toHaveBeenCalledWith('wechat-access-token', expect.objectContaining({ access_token: 'wechat-access-token' }))
     expect(replaceMock).toHaveBeenCalledWith('/dashboard')
-    expect(localStorage.getItem('refresh_token')).toBe('wechat-refresh-token')
+    expect(setTokenMock).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ refresh_token: 'wechat-refresh-token' }))
+    expect(localStorage.getItem('refresh_token')).toBeNull()
   })
 
   it('supports bind completion after adoption confirmation', async () => {
@@ -514,7 +516,7 @@ describe('WechatCallbackView', () => {
       adoptDisplayName: false,
       adoptAvatar: true,
     })
-    expect(setTokenMock).toHaveBeenCalledWith('wechat-invite-token')
+    expect(setTokenMock).toHaveBeenCalledWith('wechat-invite-token', expect.objectContaining({ access_token: 'wechat-invite-token' }))
     expect(replaceMock).toHaveBeenCalledWith('/subscriptions')
   })
 
@@ -705,7 +707,7 @@ describe('WechatCallbackView', () => {
       adopt_display_name: true,
       adopt_avatar: false,
     })
-    expect(setTokenMock).toHaveBeenCalledWith('new-access-token')
+    expect(setTokenMock).toHaveBeenCalledWith('new-access-token', expect.objectContaining({ access_token: 'new-access-token' }))
     expect(replaceMock).toHaveBeenCalledWith('/welcome')
   })
 
@@ -878,7 +880,7 @@ describe('WechatCallbackView', () => {
       adopt_display_name: false,
       adopt_avatar: true,
     })
-    expect(setTokenMock).toHaveBeenCalledWith('bind-access-token')
+    expect(setTokenMock).toHaveBeenCalledWith('bind-access-token', expect.objectContaining({ access_token: 'bind-access-token' }))
     expect(replaceMock).toHaveBeenCalledWith('/profile/security')
   })
 
@@ -1025,9 +1027,10 @@ describe('WechatCallbackView', () => {
       temp_token: 'temp-123',
       totp_code: '123456',
     })
-    expect(setTokenMock).toHaveBeenCalledWith('2fa-access-token')
+    expect(setTokenMock).toHaveBeenCalledWith('2fa-access-token', expect.objectContaining({ access_token: '2fa-access-token' }))
     expect(replaceMock).toHaveBeenCalledWith('/profile')
-    expect(localStorage.getItem('refresh_token')).toBe('2fa-refresh-token')
+    expect(setTokenMock).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ refresh_token: '2fa-refresh-token' }))
+    expect(localStorage.getItem('refresh_token')).toBeNull()
   })
 
   it('restarts the current-user bind flow after returning from login', async () => {

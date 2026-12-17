@@ -205,6 +205,7 @@ type GachaOverview struct {
 }
 
 type GachaRepository interface {
+	ShareableDraws(ctx context.Context, userID int64, batch string, ids []int64) (bool, error)
 	RecentWins(ctx context.Context) ([]GachaWin, error)
 	Draw(ctx context.Context, in GachaDrawInput, planner func(GachaDrawSnapshot) (*GachaDrawPlan, error)) (*GachaDrawCommitted, error)
 	GetUserStatus(ctx context.Context, userID int64, now, dayStart time.Time) (*GachaUserStatusData, error)
@@ -255,6 +256,7 @@ type GachaPublicPools struct {
 }
 
 type GachaStatus struct {
+	ShareValid           bool             `json:"share_valid,omitempty"`
 	Enabled              bool             `json:"enabled"`
 	FreeEligible         bool             `json:"free_eligible"`
 	FreeMinRecharge30d   float64          `json:"free_min_recharge_30d"`
@@ -440,7 +442,32 @@ func publicGachaPool(pool []GachaPrize) []GachaPublicPrize {
 }
 
 func (s *GachaService) Status(ctx context.Context, userID int64) (*GachaStatus, error) {
-	cfg := s.Config(ctx)
+	return s.status(ctx, userID, s.Config(ctx))
+}
+
+// ShareStatus bypasses the per-node configuration cache for explicit share/copy actions.
+// A missing batch requests just the current promotion rules, never poster approval.
+func (s *GachaService) ShareStatus(ctx context.Context, userID int64, batch string, ids []int64) (*GachaStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	cfg, err := s.readConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	status, err := s.status(ctx, userID, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) != 0 {
+		status.ShareValid, err = s.repo.ShareableDraws(ctx, userID, batch, ids)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return status, nil
+}
+
+func (s *GachaService) status(ctx context.Context, userID int64, cfg GachaConfig) (*GachaStatus, error) {
 	now := s.now()
 	dayStart := gachaDayStart(now)
 	status := &GachaStatus{

@@ -359,6 +359,67 @@ describe('useAuthStore', () => {
     })
   })
 
+  it.each([200, 401])('keeps anonymous OAuth candidates private and rejects stale /me %s', async status => {
+    const store = useAuthStore()
+    store.checkAuth()
+    if (status === 401) mockGetCurrentUser.mockRejectedValueOnce({ status })
+    else mockGetCurrentUser.mockResolvedValueOnce({ data: fakeUser })
+    const candidate = store.setToken('candidate', { refresh_token: 'candidate-refresh' })
+    expect(mockGetCurrentUser).toHaveBeenCalledWith('candidate')
+    expect(localStorage.getItem('auth_token')).toBeNull()
+    expect(localStorage.getItem('refresh_token')).toBeNull()
+    localStorage.setItem('auth_token', 'B')
+    localStorage.setItem('refresh_token', 'B-refresh')
+    localStorage.setItem('auth_user', JSON.stringify(fakeAdminUser))
+    await expect(candidate).rejects.toBeDefined()
+    expect(localStorage.getItem('auth_user')).toBe(JSON.stringify(fakeAdminUser))
+    expect(localStorage.getItem('auth_token')).toBe('B')
+    expect(localStorage.getItem('refresh_token')).toBe('B-refresh')
+    expect(store.user).toBeNull()
+  })
+
+  it('publishes OAuth only after verification and never inherits the previous refresh token', async () => {
+    const store = useAuthStore()
+    mockLogin.mockResolvedValue(fakeAuthResponse)
+    await store.login({ email: fakeUser.email, password: 'local' })
+    mockGetCurrentUser.mockResolvedValueOnce({ data: fakeAdminUser })
+    const pending = store.setToken('oauth-B')
+    expect(localStorage.getItem('auth_token')).toBe(fakeAuthResponse.access_token)
+    expect(localStorage.getItem('refresh_token')).toBe(fakeAuthResponse.refresh_token)
+    await pending
+    expect(store.user?.id).toBe(fakeAdminUser.id)
+    expect(localStorage.getItem('auth_token')).toBe('oauth-B')
+    expect(localStorage.getItem('refresh_token')).toBeNull()
+    expect(localStorage.getItem('token_expires_at')).toBeNull()
+  })
+
+  it('discards the old shell on the 60s check even without storage or focus events', async () => {
+    const store = useAuthStore()
+    mockLogin.mockResolvedValue(fakeAuthResponse)
+    await store.login({ email: fakeUser.email, password: 'local' })
+    localStorage.setItem('auth_token', 'B')
+    localStorage.setItem('auth_user', JSON.stringify(fakeAdminUser))
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(store.sessionChanged).toBe(true)
+    expect(store.user).toBeNull()
+    expect(mockGetCurrentUser).not.toHaveBeenCalled()
+    await store.logout()
+    expect(mockLogout).not.toHaveBeenCalled()
+    expect(localStorage.getItem('auth_token')).toBe('B')
+  })
+
+  it('does not clear a peer login on a late logout', async () => {
+    const store = useAuthStore()
+    mockLogin.mockResolvedValue(fakeAuthResponse)
+    await store.login({ email: fakeUser.email, password: 'local' })
+    const pending = store.logout()
+    localStorage.setItem('auth_token', 'B')
+    localStorage.setItem('auth_user', JSON.stringify(fakeAdminUser))
+    await pending
+    expect(store.user).toBeNull()
+    expect(localStorage.getItem('auth_token')).toBe('B')
+  })
+
   // --- refreshUser ---
 
   describe('refreshUser', () => {

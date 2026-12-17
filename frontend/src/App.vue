@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { RouterView, useRouter, useRoute } from 'vue-router'
 import { computed, defineAsyncComponent, ref, onMounted, onBeforeUnmount, watch } from 'vue'
+import SessionBoundary from '@/components/auth/SessionBoundary.vue'
 import Toast from '@/components/common/Toast.vue'
 import NavigationProgress from '@/components/common/NavigationProgress.vue'
 import { resolveRouteDocumentTitle } from '@/router/title'
@@ -172,10 +173,12 @@ onMounted(async () => {
 </script>
 
 <template>
-  <NavigationProgress />
-  <RouterView />
-  <Toast />
-  <AnnouncementPopup v-if="!guide.active && popupNeeded" />
-  <GuideLayer />
-  <AdminComplianceDialog v-if="authStore.isAdmin" />
+  <SessionBoundary>
+    <NavigationProgress />
+    <RouterView />
+    <Toast />
+    <AnnouncementPopup v-if="!guide.active && popupNeeded" />
+    <GuideLayer />
+    <AdminComplianceDialog v-if="authStore.isAdmin" />
+  </SessionBoundary>
 </template>

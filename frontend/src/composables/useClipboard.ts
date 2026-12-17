@@ -39,9 +39,10 @@ export function useClipboard() {
 
   const copyToClipboard = async (
     text: string,
-    successMessage?: string
+    successMessage?: string,
+    stillAllowed?: () => boolean
   ): Promise<boolean> => {
-    if (!text) return false
+    if (!text || stillAllowed?.() === false) return false
 
     let success = false
 
@@ -50,6 +51,8 @@ export function useClipboard() {
         await navigator.clipboard.writeText(text)
         success = true
       } catch {
+        // A permission prompt may outlive the originating account or dialog.
+        if (stillAllowed?.() === false) return false
         success = fallbackCopy(text)
       }
     } else {

@@ -62,6 +62,8 @@ export default {
       title: 'Your result card',
       hint: 'Includes your personal invite link. Save or press and hold the image to share it yourself.',
       noLink: 'Invite link unavailable. Your image includes only the draw results.',
+      unavailable: 'This draw is no longer available to share.',
+      unverified: 'Could not verify these prizes. Please try again.',
       failed: 'Could not create the image. Please try again.',
       retry: 'Try again',
       loading: 'Creating your image on this device…',

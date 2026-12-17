@@ -4,9 +4,9 @@
  */
 
 import { defineStore } from 'pinia'
-import { ref, computed, readonly } from 'vue'
+import { ref, computed, readonly, nextTick } from 'vue'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
-import { getStoredUserID } from '@/api/tokenRefresh'
+import { bindSessionGuard, publishSession, readSession, removeSession } from '@/api/session'
 import { useTutorialWelcomeStore } from '@/features/tutorials/welcomeStore'
 import type {
   User,
@@ -88,6 +88,33 @@ export const useAuthStore = defineStore('auth', () => {
   let refreshIntervalId: ReturnType<typeof setInterval> | null = null
   let tokenRefreshTimeoutId: ReturnType<typeof setTimeout> | null = null
 
+  const sessionChanged = ref(false)
+  let tabKey = readSession().key
+  let attempt = 0
+
+  // Invalidate the entire shell, including teleports, without logging out a newer session.
+  function checkSession(session = readSession()): boolean {
+    if (sessionChanged.value) return false
+    if (session.valid && session.key === tabKey && (!user.value || user.value.id === session.owner)) return true
+    sessionChanged.value = true
+    discardTabSession()
+    return false
+  }
+
+  function bindTab() {
+    tabKey = readSession().key
+    bindSessionGuard(checkSession)
+  }
+
+  // A late sign-in must not overwrite a newer attempt or a peer's login, even from anonymous.
+  function beginAttempt() {
+    if (!checkSession()) throw new Error('Authentication session changed')
+    const current = ++attempt
+    return () => {
+      if (current !== attempt || !checkSession()) throw new Error('Authentication session changed')
+    }
+  }
+
   // ==================== Computed ====================
 
   const isAuthenticated = computed(() => {
@@ -109,6 +136,8 @@ export const useAuthStore = defineStore('auth', () => {
    * Also starts auto-refresh and immediately fetches latest user data
    */
   function checkAuth(): void {
+    bindTab()
+    if (!checkSession()) return
     const savedToken = localStorage.getItem(AUTH_TOKEN_KEY)
     const savedUser = localStorage.getItem(AUTH_USER_KEY)
     const savedRefreshToken = localStorage.getItem(REFRESH_TOKEN_KEY)
@@ -119,6 +148,8 @@ export const useAuthStore = defineStore('auth', () => {
       try {
         token.value = savedToken
         user.value = JSON.parse(savedUser)
+        if (!user.value?.id) throw new Error('Invalid session owner')
+        if (!checkSession()) return
         refreshTokenValue.value = savedRefreshToken
         tokenExpiresAt.value = savedExpiresAt ? parseInt(savedExpiresAt, 10) : null
 
@@ -137,7 +168,7 @@ export const useAuthStore = defineStore('auth', () => {
         }
       } catch (error) {
         console.error('Failed to parse saved user data:', error)
-        clearAuth({ preservePendingAuthSession: true })
+        if (readSession().key === tabKey) clearAuth({ preservePendingAuthSession: true })
       }
     }
   }
@@ -211,13 +242,14 @@ export const useAuthStore = defineStore('auth', () => {
    */
   async function performTokenRefresh(): Promise<void> {
     const owner = user.value?.id
-    if (!refreshTokenValue.value || owner !== getStoredUserID()) {
+    const key = tabKey
+    if (!refreshTokenValue.value || !checkSession()) {
       return
     }
 
     try {
       const response = await authAPI.refreshToken()
-      if (owner !== user.value?.id || owner !== getStoredUserID()) return
+      if (key !== tabKey || owner !== user.value?.id || !checkSession()) return
 
       // Update state
       token.value = response.access_token
@@ -248,156 +280,74 @@ export const useAuthStore = defineStore('auth', () => {
    * @throws Error if login fails
    */
   async function login(credentials: LoginRequest): Promise<LoginResponse> {
-    try {
-      const response = await authAPI.login(credentials)
-
-      // If 2FA is required, return the response without setting auth state
-      if (isTotp2FARequired(response)) {
-        return response
-      }
-
-      // Set auth state from the response
-      setAuthFromResponse(response)
-
-      return response
-    } catch (error) {
-      // Clear any partial state on error
-      clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
-      throw error
-    }
+    const verify = beginAttempt()
+    const response = await authAPI.login(credentials)
+    verify()
+    if (!isTotp2FARequired(response)) setAuthFromResponse(response)
+    return response
   }
 
-  /**
-   * Complete login with 2FA code
-   * @param tempToken - Temporary token from initial login
-   * @param totpCode - 6-digit TOTP code
-   * @returns Promise resolving to the authenticated user
-   * @throws Error if 2FA verification fails
-   */
   async function login2FA(tempToken: string, totpCode: string): Promise<User> {
-    try {
-      const response = await authAPI.login2FA({ temp_token: tempToken, totp_code: totpCode })
-      setAuthFromResponse(response)
-      return user.value!
-    } catch (error) {
-      clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
-      throw error
-    }
+    const verify = beginAttempt()
+    const response = await authAPI.login2FA({ temp_token: tempToken, totp_code: totpCode })
+    verify()
+    return setAuthFromResponse(response)
   }
 
   async function loginWithPasskey(proof?: ActionCaptchaRequestProof): Promise<User> {
-    try {
-      const response = await passkeyAPI.login(proof)
-      setAuthFromResponse(response)
-      return user.value!
-    } catch (error) {
-      clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
-      throw error
-    }
+    const verify = beginAttempt()
+    const response = await passkeyAPI.login(proof)
+    verify()
+    return setAuthFromResponse(response)
   }
 
-  /**
-   * Set auth state from an AuthResponse
-   * Internal helper function
-   */
-  function setAuthFromResponse(response: AuthResponse): void {
-    // Store token and user
-    token.value = response.access_token
-
-    // Store refresh token if present
-    if (response.refresh_token) {
-      refreshTokenValue.value = response.refresh_token
-      localStorage.setItem(REFRESH_TOKEN_KEY, response.refresh_token)
-    }
-
-    // Extract run_mode if present
-    if (response.user.run_mode) {
-      runMode.value = response.user.run_mode
-    }
-    const { run_mode: _run_mode, ...userData } = response.user
-    user.value = userData
-
-    // Persist to localStorage
-    localStorage.setItem(AUTH_TOKEN_KEY, response.access_token)
-    localStorage.setItem(AUTH_USER_KEY, JSON.stringify(userData))
-    clearPendingAuthSession()
-
-    // Start auto-refresh interval for user data
-    startAutoRefresh()
-
-    // Start proactive token refresh if we have refresh token and expiry info
-    // scheduleTokenRefresh will also store the expiry timestamp
-    if (response.refresh_token && response.expires_in) {
-      scheduleTokenRefresh(response.expires_in)
-    }
-  }
-
-  /**
-   * User registration
-   * @param userData - Registration data (username, email, password)
-   * @returns Promise resolving to the newly registered and authenticated user
-   * @throws Error if registration fails
-   */
-  async function register(userData: RegisterRequest): Promise<User> {
-    try {
-      const response = await authAPI.register(userData)
-
-      // Use the common helper to set auth state
-      setAuthFromResponse(response)
-      useTutorialWelcomeStore().queue(response.user)
-
-      return user.value!
-    } catch (error) {
-      // Clear any partial state on error
-      clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
-      throw error
-    }
-  }
-
-  /**
-   * 直接设置 token（用于 OAuth/SSO 回调），并加载当前用户信息。
-   * 会自动读取 localStorage 中已设置的 refresh_token 和 token_expires_in
-   * @param newToken - 后端签发的 JWT access token
-   */
-  async function setToken(newToken: string): Promise<User> {
-    // Clear any previous state first (avoid mixing sessions)
-    // Note: Don't clear localStorage here as OAuth callback may have set refresh_token
-    stopAutoRefresh()
+  function setAuthFromResponse(response: AuthResponse): User {
+    const { run_mode, ...userData } = response.user
+    const expiresAt = response.expires_in ? Date.now() + response.expires_in * 1000 : undefined
+    publishSession(response.access_token, userData, response.refresh_token, expiresAt)
+    bindTab()
     stopTokenRefresh()
-    token.value = null
-    user.value = null
+    runMode.value = run_mode ?? 'standard'
+    token.value = response.access_token
+    refreshTokenValue.value = response.refresh_token ?? null
+    tokenExpiresAt.value = expiresAt ?? null
+    user.value = userData
+    clearPendingAuthSession()
+    startAutoRefresh()
+    if (response.refresh_token && expiresAt) scheduleTokenRefreshAt(expiresAt)
+    return userData
+  }
 
-    token.value = newToken
-    localStorage.setItem(AUTH_TOKEN_KEY, newToken)
+  async function register(userData: RegisterRequest): Promise<User> {
+    const verify = beginAttempt()
+    const response = await authAPI.register(userData)
+    verify()
+    const registered = setAuthFromResponse(response)
+    useTutorialWelcomeStore().queue(response.user)
+    return registered
+  }
 
-    // Read refresh token and expires_at from localStorage if set by OAuth callback
-    const savedRefreshToken = localStorage.getItem(REFRESH_TOKEN_KEY)
-    const savedExpiresAt = localStorage.getItem(TOKEN_EXPIRES_AT_KEY)
-
-    if (savedRefreshToken) {
-      refreshTokenValue.value = savedRefreshToken
+  /** Keep the complete OAuth candidate local until /me confirms its owner. */
+  async function setToken(newToken: string, context: Pick<AuthResponse, 'refresh_token' | 'expires_in'> = {}): Promise<User> {
+    if (!newToken) throw new Error('Missing access token')
+    const verify = beginAttempt()
+    const { data } = await authAPI.getCurrentUser(newToken)
+    verify()
+    if (user.value && user.value.id !== data.id) {
+      // Let identity-scoped watchers clear old subscriptions and notifications before rebinding.
+      stopAutoRefresh()
+      stopTokenRefresh()
+      user.value = null
+      token.value = null
+      await nextTick()
+      verify()
     }
-    if (savedExpiresAt) {
-      tokenExpiresAt.value = parseInt(savedExpiresAt, 10)
-    }
-
-    try {
-      const userData = await refreshUser()
-      useTutorialWelcomeStore().queueNewOAuthUser(userData)
-      startAutoRefresh()
-
-      // Start proactive token refresh if we have refresh token and expiry info
-      // Note: use !== null to handle case when tokenExpiresAt.value is 0 (expired)
-      if (savedRefreshToken && tokenExpiresAt.value !== null) {
-        scheduleTokenRefreshAt(tokenExpiresAt.value)
-      }
-
-      clearPendingAuthSession()
-      return userData
-    } catch (error) {
-      clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
-      throw error
-    }
+    const signedIn = setAuthFromResponse({
+      access_token: newToken, refresh_token: context.refresh_token, expires_in: context.expires_in,
+      token_type: 'Bearer', user: data
+    })
+    useTutorialWelcomeStore().queueNewOAuthUser(signedIn)
+    return signedIn
   }
 
   function setPendingAuthSession(session: PendingAuthSessionSummary | null): void {
@@ -420,6 +370,9 @@ export const useAuthStore = defineStore('auth', () => {
    * Clears all authentication state and persisted data
    */
   async function logout(): Promise<void> {
+    if (!checkSession()) return
+    const key = tabKey
+    ++attempt
     try {
       // Call API logout (revokes refresh token on server)
       await authAPI.logout()
@@ -427,8 +380,7 @@ export const useAuthStore = defineStore('auth', () => {
       // 服务端吊销失败（网络/5xx/超时）不应阻止本地登出，否则用户点了退出仍处于登录态。
       console.warn('Logout API call failed, clearing local session anyway', err)
     } finally {
-      // Always clear local state (tokens, user data, refresh timers)
-      clearAuth()
+      if (key === tabKey && checkSession()) clearAuth()
     }
   }
 
@@ -439,17 +391,17 @@ export const useAuthStore = defineStore('auth', () => {
    * @throws Error if not authenticated or request fails
    */
   async function refreshUser(): Promise<User> {
-    if (!token.value) {
+    if (!token.value || !user.value) {
       throw new Error('Not authenticated')
     }
 
-    // setToken resolves the initial user through this same method, before an ID exists.
-    const owner = user.value?.id
-    const changed = () => owner !== undefined && (owner !== user.value?.id || owner !== getStoredUserID())
+    const key = tabKey
+    const owner = user.value.id
+    const changed = () => key !== tabKey || owner !== user.value?.id || !checkSession()
     if (changed()) throw new Error('Authentication session changed')
     try {
       const response = await authAPI.getCurrentUser()
-      if (changed() || (owner !== undefined && response.data.id !== owner)) {
+      if (changed() || response.data.id !== owner) {
         throw new Error('Authentication session changed')
       }
       if (response.data.run_mode) {
@@ -465,8 +417,7 @@ export const useAuthStore = defineStore('auth', () => {
     } catch (error) {
       // If refresh fails with 401, clear auth state
       if ((error as { status?: number }).status === 401 && owner === user.value?.id) {
-        if (changed()) discardTabSession()
-        else clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+        if (!changed()) clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
       }
       throw error
     }
@@ -474,6 +425,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   /** Drop this tab's identity and timers without signing out the other tab. */
   function discardTabSession(): void {
+    ++attempt
     stopAutoRefresh()
     stopTokenRefresh()
 
@@ -487,10 +439,8 @@ export const useAuthStore = defineStore('auth', () => {
 
   function clearAuth(options?: { preservePendingAuthSession?: boolean }): void {
     discardTabSession()
-    localStorage.removeItem(AUTH_TOKEN_KEY)
-    localStorage.removeItem(AUTH_USER_KEY)
-    localStorage.removeItem(REFRESH_TOKEN_KEY)
-    localStorage.removeItem(TOKEN_EXPIRES_AT_KEY)
+    removeSession()
+    bindTab()
 
     if (options?.preservePendingAuthSession) {
       pendingAuthSession.value = getPersistedPendingAuthSession()
@@ -523,6 +473,8 @@ export const useAuthStore = defineStore('auth', () => {
     setToken,
     logout,
     discardTabSession,
+    sessionChanged: readonly(sessionChanged),
+    checkSession,
     checkAuth,
     refreshUser,
     setPendingAuthSession,

@@ -3,6 +3,7 @@ import { createPinia } from 'pinia'
 import { nextTick } from 'vue'
 import { afterEach, expect, it, vi } from 'vitest'
 import { useAuthStore } from '@/stores/auth'
+import SessionBoundary from '@/components/auth/SessionBoundary.vue'
 import GachaView from '../GachaView.vue'
 
 vi.mock('@/components/layout/AppLayout.vue', () => ({
@@ -11,7 +12,7 @@ vi.mock('@/components/layout/AppLayout.vue', () => ({
 vi.mock('@/features/gacha/page/GachaPage.vue', () => ({
   default: { emits: ['rewarded'], template: '<Teleport to="body"><div class="poster">A share</div></Teleport>' }
 }))
-vi.mock('@/api', () => ({ authAPI: {} }))
+vi.mock('@/api', () => ({ authAPI: { getCurrentUser: async () => ({ data: { id: 1 } }) } }))
 
 afterEach(() => localStorage.clear())
 
@@ -20,9 +21,12 @@ it.each(['storage', 'focus', 'pageshow', 'visibilitychange'])(
   async (event) => {
     const pinia = createPinia()
     const auth = useAuthStore(pinia)
+    localStorage.setItem('auth_token', 'a-access')
+    localStorage.setItem('auth_user', JSON.stringify({ id: 1 }))
+    auth.checkAuth()
     auth.$patch({ user: { id: 1, balance: 12.34 }, token: 'a-access' })
     localStorage.setItem('auth_user', JSON.stringify({ id: 1 }))
-    const view = mount(GachaView, { global: { plugins: [pinia], mocks: { $t: (key: string) => key } } })
+    const view = mount(SessionBoundary, { slots: { default: GachaView }, global: { plugins: [pinia], mocks: { $t: (key: string) => key } } })
     try {
       // A balance update for the same user must leave a share in progress alone.
       localStorage.setItem('auth_user', JSON.stringify({ id: 1, balance: 20 }))

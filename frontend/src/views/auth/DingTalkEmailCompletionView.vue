@@ -33,7 +33,6 @@ import PendingOAuthCreateAccountForm, {
 import { apiClient } from '@/api/client'
 import { useAuthStore, useAppStore } from '@/stores'
 import {
-  persistOAuthTokenContext,
   type PendingOAuthExchangeResponse
 } from '@/api/auth'
 import { clearAllAffiliateReferralCodes } from '@/utils/oauthAffiliate'
@@ -96,8 +95,7 @@ async function handleCreateAccount(payload: PendingOAuthCreateAccountPayload) {
     const redirect = sanitizeRedirectPath(data.redirect || (route.query.redirect as string | undefined))
 
     if (data.access_token) {
-      persistOAuthTokenContext(data)
-      await authStore.setToken(data.access_token)
+      await authStore.setToken(data.access_token, data)
       clearAllAffiliateReferralCodes()
       appStore.showSuccess(t('auth.loginSuccess'))
       await router.replace(redirect)

@@ -67,6 +67,24 @@ describe('refreshAuthTokens', () => {
     expect(localStorage.getItem('refresh_token')).toBe('new-refresh')
   })
 
+  it.each([7, 8])('isolates a new login generation from a pending failed refresh (next user %s)', async id => {
+    seedSession()
+    let rejectOld!: (reason: Error) => void
+    mockedPost.mockImplementationOnce(() => new Promise((_, reject) => { rejectOld = reject }))
+      .mockResolvedValueOnce(refreshedResponse())
+    const { refreshAuthTokens } = await import('@/api/tokenRefresh')
+    const { publishSession } = await import('@/api/session')
+    const old = refreshAuthTokens()
+    publishSession('next-access', { id }, 'next-refresh')
+    const fresh = refreshAuthTokens()
+    expect(mockedPost).toHaveBeenCalledTimes(2)
+    await expect(fresh).resolves.toMatchObject({ access_token: 'new-access' })
+    rejectOld(new Error('first failed'))
+    await expect(old).rejects.toThrow('first failed')
+    expect(localStorage.getItem('auth_token')).toBe('new-access')
+    expect(localStorage.getItem('refresh_token')).toBe('new-refresh')
+  })
+
   it('adopts tokens refreshed by another tab after acquiring the Web Lock', async () => {
     seedSession()
     const request = vi.fn(async (_name: string, callback: () => Promise<unknown>) => {

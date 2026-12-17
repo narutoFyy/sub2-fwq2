@@ -115,9 +115,10 @@ describe('LinuxDoCallbackView', () => {
     await flushPromises()
 
     expect(exchangePendingOAuthCompletion).not.toHaveBeenCalled()
-    expect(setToken).toHaveBeenCalledWith('legacy-access-token')
-    expect(localStorage.getItem('refresh_token')).toBe('legacy-refresh-token')
-    expect(localStorage.getItem('token_expires_at')).not.toBeNull()
+    expect(setToken).toHaveBeenCalledWith('legacy-access-token', expect.objectContaining({ access_token: 'legacy-access-token' }))
+    expect(setToken).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ refresh_token: 'legacy-refresh-token' }))
+    expect(localStorage.getItem('refresh_token')).toBeNull()
+    expect(localStorage.getItem('token_expires_at')).toBeNull()
     expect(showSuccess).toHaveBeenCalledWith('auth.loginSuccess')
     expect(replace).toHaveBeenCalledWith('/legacy-dashboard')
   })
@@ -158,7 +159,7 @@ describe('LinuxDoCallbackView', () => {
       pending_oauth_token: 'legacy-pending-token',
       invitation_code: 'invite-code'
     })
-    expect(setToken).toHaveBeenCalledWith('legacy-access-token')
+    expect(setToken).toHaveBeenCalledWith('legacy-access-token', expect.objectContaining({ access_token: 'legacy-access-token' }))
     expect(replace).toHaveBeenCalledWith('/legacy-invite')
   })
 
@@ -236,7 +237,7 @@ describe('LinuxDoCallbackView', () => {
       adoptDisplayName: true,
       adoptAvatar: false
     })
-    expect(setToken).toHaveBeenCalledWith('access-token')
+    expect(setToken).toHaveBeenCalledWith('access-token', expect.objectContaining({ access_token: 'access-token' }))
     expect(replace).toHaveBeenCalledWith('/dashboard')
   })
 
@@ -535,7 +536,7 @@ describe('LinuxDoCallbackView', () => {
       adopt_display_name: true,
       adopt_avatar: false
     })
-    expect(setToken).toHaveBeenCalledWith('new-access-token')
+    expect(setToken).toHaveBeenCalledWith('new-access-token', expect.objectContaining({ access_token: 'new-access-token' }))
     expect(replace).toHaveBeenCalledWith('/welcome')
   })
 
@@ -681,7 +682,7 @@ describe('LinuxDoCallbackView', () => {
       adopt_display_name: false,
       adopt_avatar: true
     })
-    expect(setToken).toHaveBeenCalledWith('bind-access-token')
+    expect(setToken).toHaveBeenCalledWith('bind-access-token', expect.objectContaining({ access_token: 'bind-access-token' }))
     expect(replace).toHaveBeenCalledWith('/profile/security')
   })
 
@@ -734,7 +735,7 @@ describe('LinuxDoCallbackView', () => {
       temp_token: 'temp-123',
       totp_code: '123456'
     })
-    expect(setToken).toHaveBeenCalledWith('2fa-access-token')
+    expect(setToken).toHaveBeenCalledWith('2fa-access-token', expect.objectContaining({ access_token: '2fa-access-token' }))
     expect(replace).toHaveBeenCalledWith('/profile')
   })
 })

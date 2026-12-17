@@ -1,5 +1,5 @@
 <template>
-  <div class="gacha mx-auto max-w-5xl space-y-6">
+  <div :inert="sharing" class="gacha mx-auto max-w-5xl space-y-6">
     <!-- 牌桌：始终是深色，卡和光效只在暗底上好看 -->
     <section class="stage" :class="{ 'is-busy': busy }">
       <PoolButton
@@ -164,7 +164,8 @@
       :key="tenResult.cards[0]?.batch_id"
       :cards="tenResult.cards"
       :total-reward="tenResult.total_reward"
-      :can-again="(status?.tickets_available ?? 0) >= 10"
+      :can-again="canTen"
+      :blocked="sharing"
       @share="sharing = true"
       @close="closeBoard"
       @again="againTen"
@@ -206,6 +207,7 @@ import { localizedCardName, CARD_BACK_URL, GACHA_CARD_TOTAL, cardImageUrl, cardT
 import { loadImage } from '../holo/renderer'
 import { RARITY_TIER } from '../fx/glkit'
 import { cardById, currentUserId, formatReward, useGachaApi, useGachaStatus } from '../useGacha'
+import { sessionCurrent } from '@/api/session'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import type { GachaCollectionItem, GachaDrawMode, GachaDrawRecord, GachaDrawResult } from '@/api/gacha'
@@ -245,6 +247,9 @@ const sharing = ref(false)
 const resultCards = computed(() => {
   if (phase.value === 'ten') return tenResult.value?.cards ?? []
   return phase.value === 'result' && single.value ? [single.value.record] : []
+})
+watch(resultCards, cards => {
+  if (!cards.length) sharing.value = false
 })
 watch(terms, (value) => {
   if (!value && activeTab.value === 'invites') activeTab.value = 'book'
@@ -348,9 +353,9 @@ function preload(urls: string[]) {
 const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
 
 async function startDraw(mode: GachaDrawMode) {
-  if (busy.value || sharing.value) return
+  if (busy.value || sharing.value || !status.value?.enabled || !sessionCurrent()) return
   const owner = currentUserId()
-  const stale = () => disposed || currentUserId() !== owner
+  const stale = () => disposed || !sessionCurrent() || currentUserId() !== owner
   const wasResult = phase.value === 'result'
   phase.value = 'requesting'
   // 从结果页再抽：先把卡翻回背面，和请求并行
@@ -431,18 +436,21 @@ function skip() {
 }
 
 function collect() {
+  if (sharing.value) return
   phase.value = 'idle'
   single.value = null
   stageFlipped.value = true
 }
 
 function closeBoard() {
+  if (sharing.value) return
   phase.value = 'idle'
   tenResult.value = null
   stageFlipped.value = true
 }
 
 function againTen() {
+  if (sharing.value || !canTen.value || !sessionCurrent()) return
   phase.value = 'idle'
   tenResult.value = null
   void startDraw('ten')
@@ -465,8 +473,9 @@ async function refreshAfterDraw() {
 
 // 按最近的券过期时间和北京时间零点刷新，也覆盖切回标签页的场景。
 let resetTimer: number | undefined
+let ruleTimer: number | undefined
 function refreshIfIdle() {
-  if (!busy.value && !document.hidden) void load(true)
+  if (!busy.value && !sharing.value && !document.hidden && sessionCurrent()) void load(true)
 }
 function onVisibility() {
   if (!document.hidden) refreshIfIdle()
@@ -484,12 +493,14 @@ watch(
 )
 onBeforeUnmount(() => {
   disposed = true
+  window.clearInterval(ruleTimer)
   window.clearTimeout(resetTimer)
   document.removeEventListener('visibilitychange', onVisibility)
 })
 
 onMounted(async () => {
   document.addEventListener('visibilitychange', onVisibility)
+  ruleTimer = window.setInterval(refreshIfIdle, 30000)
   const s = await load(true)
   if (disposed) return
   loadFailed.value = !s
