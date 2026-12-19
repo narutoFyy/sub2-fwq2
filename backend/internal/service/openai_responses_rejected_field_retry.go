@@ -32,6 +32,7 @@ var (
 type openAIResponsesRejectedFieldRetryState struct {
 	mu             sync.Mutex
 	budget         *openAIResponsesRejectedFieldRetryBudget
+	initialBody    []byte
 	seenBodyHashes map[[sha256.Size]byte]struct{}
 }
 
@@ -67,12 +68,18 @@ func newOpenAIResponsesRejectedFieldRetryState(initialBody []byte) *openAIRespon
 }
 
 func newOpenAIResponsesRejectedFieldRetryStateWithBudget(initialBody []byte, budget *openAIResponsesRejectedFieldRetryBudget) *openAIResponsesRejectedFieldRetryState {
-	state := &openAIResponsesRejectedFieldRetryState{
-		budget:         budget,
-		seenBodyHashes: make(map[[sha256.Size]byte]struct{}, maxOpenAIResponsesRejectedFieldRetries+1),
+	return &openAIResponsesRejectedFieldRetryState{
+		budget:      budget,
+		initialBody: initialBody,
 	}
-	state.remember(initialBody)
-	return state
+}
+
+func (s *openAIResponsesRejectedFieldRetryState) ensureInitialHashLocked() {
+	if len(s.initialBody) == 0 {
+		return
+	}
+	s.rememberLocked(s.initialBody)
+	s.initialBody = nil
 }
 
 func (s *openAIResponsesRejectedFieldRetryState) Allow(nextBody []byte) bool {
@@ -81,6 +88,7 @@ func (s *openAIResponsesRejectedFieldRetryState) Allow(nextBody []byte) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ensureInitialHashLocked()
 	bodyHash := sha256.Sum256(nextBody)
 	if _, seen := s.seenBodyHashes[bodyHash]; seen {
 		return false
@@ -89,6 +97,9 @@ func (s *openAIResponsesRejectedFieldRetryState) Allow(nextBody []byte) bool {
 	defer s.budget.mu.Unlock()
 	if s.budget.attempts >= maxOpenAIResponsesRejectedFieldRetries {
 		return false
+	}
+	if s.seenBodyHashes == nil {
+		s.seenBodyHashes = make(map[[sha256.Size]byte]struct{}, maxOpenAIResponsesRejectedFieldRetries+1)
 	}
 	s.seenBodyHashes[bodyHash] = struct{}{}
 	s.budget.attempts++
@@ -101,6 +112,7 @@ func (s *openAIResponsesRejectedFieldRetryState) remember(body []byte) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ensureInitialHashLocked()
 	s.rememberLocked(body)
 }
 
@@ -282,35 +294,55 @@ func openAIResponsesRejectedInputIndex(pattern *regexp.Regexp, param string) (in
 // request could succeed. Items of other types keep their status: the rejection
 // only proves that this type has no status field.
 func removeOpenAIResponsesRejectedStatusAtIndex(body []byte, index int) ([]byte, string, bool, error) {
+	root := parseRawJSONView(body)
 	itemPath := fmt.Sprintf("input.%d", index)
-	rejected := gjson.GetBytes(body, itemPath)
+	rejected := root.Get(itemPath)
 	if !rejected.IsObject() {
 		return nil, "", false, nil
 	}
-	if !gjson.GetBytes(body, itemPath+".status").Exists() {
+	if !rejected.Get("status").Exists() {
 		return nil, "", false, nil
 	}
 
 	retryBody := body
 	cleared := 0
 	rejectedType := strings.TrimSpace(rejected.Get("type").String())
-	if input := gjson.GetBytes(body, "input"); rejectedType != "" && input.IsArray() {
-		// Deleting a field never shifts array indexes, so positions read from
-		// the original body stay valid against the rewritten one.
-		for itemIndex, item := range input.Array() {
+	if input := root.Get("input"); rejectedType != "" && input.IsArray() {
+		var edits []jsonSpanEdit
+		var editErr error
+		itemIndex := 0
+		input.ForEach(func(_, item gjson.Result) bool {
+			idx := itemIndex
+			itemIndex++
 			if !item.IsObject() || strings.TrimSpace(item.Get("type").String()) != rejectedType {
-				continue
+				return true
 			}
-			statusPath := fmt.Sprintf("input.%d.status", itemIndex)
-			if !gjson.GetBytes(retryBody, statusPath).Exists() {
-				continue
+			if !item.Get("status").Exists() {
+				return true
 			}
-			next, err := sjson.DeleteBytes(retryBody, statusPath)
+			cleaned, err := sjson.Delete(item.Raw, "status")
 			if err != nil {
-				return nil, "", false, fmt.Errorf("delete rejected status at input[%d]: %w", itemIndex, err)
+				editErr = fmt.Errorf("delete rejected status at input[%d]: %w", idx, err)
+				return false
+			}
+			edit, ok := newJSONSpanEdit(item, cleaned)
+			if !ok {
+				editErr = fmt.Errorf("locate rejected status at input[%d]", idx)
+				return false
+			}
+			edits = append(edits, edit)
+			cleared++
+			return true
+		})
+		if editErr != nil {
+			return nil, "", false, editErr
+		}
+		if len(edits) > 0 {
+			next, ok := applyJSONSpanEdits(body, edits)
+			if !ok {
+				return nil, "", false, fmt.Errorf("apply rejected status edits on input")
 			}
 			retryBody = next
-			cleared++
 		}
 	}
 	if cleared == 0 {
@@ -386,9 +418,14 @@ func removeOpenAIResponsesRejectedReasoningContentAtIndex(body []byte, index int
 
 func removeOpenAIResponsesRejectedNamespaceAtIndex(body []byte, index int) ([]byte, string, bool, error) {
 	itemPath := fmt.Sprintf("input.%d", index)
-	itemType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, itemPath+".type").String()))
+	item := gjson.GetBytes(body, itemPath)
+	itemType := strings.ToLower(strings.TrimSpace(item.Get("type").String()))
 	switch itemType {
 	case "function_call", "tool_call", "custom_tool_call", "mcp_tool_call":
+	case "function_call_output":
+		if !isCodexExternalMessageOutputItem(item) {
+			return nil, "", false, nil
+		}
 	default:
 		return nil, "", false, nil
 	}

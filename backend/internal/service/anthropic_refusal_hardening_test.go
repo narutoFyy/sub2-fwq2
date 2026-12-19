@@ -624,6 +624,11 @@ func TestRefusalCompleteEventBeforeFirstRead(t *testing.T) {
 		out, err := io.ReadAll(newAnthropicEventReader(strings.NewReader(truncated), nil))
 		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 		require.Empty(t, out)
+		passthrough := newAnthropicEventReader(strings.NewReader(truncated), nil)
+		passthrough.allowEOFError = true
+		out, err = io.ReadAll(passthrough)
+		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		require.Empty(t, out)
 	}
 }
 

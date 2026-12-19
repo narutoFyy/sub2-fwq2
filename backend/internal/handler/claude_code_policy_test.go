@@ -57,6 +57,12 @@ func (c *claudeCodeStickyCache) SetSessionAccountID(_ context.Context, groupID i
 	return nil
 }
 
+func (c *claudeCodeStickyCache) DeleteSessionAccountID(_ context.Context, groupID int64, session string) error {
+	c.writes++
+	delete(c.bindings, claudeCodeStickyKey{groupID, session})
+	return nil
+}
+
 func (c *claudeCodeStickyCache) RefreshSessionTTL(context.Context, int64, string, time.Duration) error {
 	c.writes++
 	return nil

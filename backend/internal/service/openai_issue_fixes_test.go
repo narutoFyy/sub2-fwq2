@@ -23,7 +23,7 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-func TestOpenAIResponsesEmptyShellReasoningCompletedFlushesInOrder(t *testing.T) {
+func TestOpenAIResponsesBufferedReasoningWithVisibleCompletionFlushesInOrder(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	emptyReasoningCompletedSSE := strings.Join([]string{
@@ -37,7 +37,7 @@ func TestOpenAIResponsesEmptyShellReasoningCompletedFlushesInOrder(t *testing.T)
 		`data: {"type":"response.output_item.done","output_index":0,"item":{"id":"rs_1","type":"reasoning","encrypted_content":"enc_only","summary":[]}}`,
 		``,
 		`event: response.completed`,
-		`data: {"type":"response.completed","response":{"id":"resp_empty_reason","status":"completed","output":[{"id":"rs_1","type":"reasoning","encrypted_content":"enc_only","summary":[]}],"usage":{"input_tokens":7,"output_tokens":3,"total_tokens":10}}}`,
+		`data: {"type":"response.completed","response":{"id":"resp_empty_reason","status":"completed","output":[{"id":"rs_1","type":"reasoning","encrypted_content":"enc_only","summary":[]},{"type":"message","content":[{"type":"output_text","text":"visible"}]}],"usage":{"input_tokens":7,"output_tokens":3,"total_tokens":10}}}`,
 		``,
 		``,
 	}, "\n")
@@ -679,7 +679,9 @@ func TestOpenAIEventErrorOmittedTypeClassificationAndSanitization(t *testing.T) 
 			var failoverErr *UpstreamFailoverError
 			require.ErrorAs(t, err, &failoverErr)
 			require.Equal(t, http.StatusServiceUnavailable, failoverErr.StatusCode)
-			require.True(t, failoverErr.RetryableOnSameAccount)
+			require.False(t, failoverErr.RetryableOnSameAccount, "357s exceeds the same-account budget")
+			require.Equal(t, 357*time.Second, failoverErr.UpstreamRetryAfter)
+			require.True(t, failoverErr.ShouldRetryNextAccount())
 
 			// 2. Post-output Codex bare error + EOF rate_limit_exceeded synthesis preserves code; slow_down rewrites to server_error.
 			for _, tc := range []struct {

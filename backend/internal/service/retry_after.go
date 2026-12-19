@@ -80,7 +80,7 @@ func parseUpstreamRetryAfterDelay(headers http.Header, body []byte) (time.Durati
 		raw          string
 		milliseconds bool
 	}
-	values := make([]retryAfterValue, 0, 6)
+	values := make([]retryAfterValue, 0, 8)
 	if headers != nil {
 		values = append(values,
 			retryAfterValue{raw: headers.Get("Retry-After")},
@@ -90,8 +90,10 @@ func parseUpstreamRetryAfterDelay(headers http.Header, body []byte) (time.Durati
 	values = append(values,
 		retryAfterValue{raw: gjson.GetBytes(body, "error.headers.retry-after").String()},
 		retryAfterValue{raw: gjson.GetBytes(body, "response.error.headers.retry-after").String()},
+		retryAfterValue{raw: gjson.GetBytes(body, "headers.retry-after").String()},
 		retryAfterValue{raw: gjson.GetBytes(body, "error.headers.retry-after-ms").String(), milliseconds: true},
 		retryAfterValue{raw: gjson.GetBytes(body, "response.error.headers.retry-after-ms").String(), milliseconds: true},
+		retryAfterValue{raw: gjson.GetBytes(body, "headers.retry-after-ms").String(), milliseconds: true},
 	)
 	for _, value := range values {
 		raw := strings.TrimSpace(value.raw)

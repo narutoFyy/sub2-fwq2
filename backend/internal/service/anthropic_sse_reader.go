@@ -26,6 +26,9 @@ type anthropicEventReader struct {
 	terminal bool
 	// The passthrough keepalive timer runs outside the scanner goroutine.
 	partial atomic.Bool
+	// Passthrough providers may close immediately after a complete error JSON.
+	// Never infer successful completion or release truncated content on EOF.
+	allowEOFError bool
 }
 
 func newAnthropicEventReader(body io.Reader, cfg *config.Config) *anthropicEventReader {
@@ -61,45 +64,59 @@ func (r *anthropicEventReader) Read(dst []byte) (int, error) {
 			}
 			continue
 		}
-		var out strings.Builder
-		if len(data) <= 1 {
-			for _, v := range lines {
-				_, _ = out.WriteString(v)
-				_ = out.WriteByte('\n')
-			}
-		} else {
-			var compact bytes.Buffer
-			if err := json.Compact(&compact, []byte(strings.Join(data, "\n"))); err != nil {
-				return 0, errors.New("invalid multiline Anthropic SSE event")
-			}
-			wrote := false
-			for _, v := range lines {
-				if _, ok := extractAnthropicSSEDataLine(v); ok {
-					if wrote {
-						continue
-					}
-					v = "data: " + compact.String()
-					wrote = true
-				}
-				_, _ = out.WriteString(v)
-				_ = out.WriteByte('\n')
-			}
-		}
-		_ = out.WriteByte('\n')
-		if r.observe != nil && len(data) > 0 {
-			r.observe(strings.Join(data, "\n"))
-		}
-		r.pending = bytes.NewReader([]byte(out.String()))
-		r.partial.Store(false)
-		return r.pending.Read(dst)
+		return r.emitEvent(dst, lines, data)
 	}
-	if err := r.scanner.Err(); err != nil {
+	err := r.scanner.Err()
+	if r.allowEOFError && len(data) > 0 && (err == nil || errors.Is(err, io.ErrUnexpectedEOF)) {
+		var event struct {
+			Type  string                     `json:"type"`
+			Error map[string]json.RawMessage `json:"error"`
+		}
+		if json.Unmarshal([]byte(strings.Join(data, "\n")), &event) == nil && event.Type == "error" && len(event.Error) != 0 {
+			return r.emitEvent(dst, lines, data)
+		}
+	}
+	if err != nil {
 		return 0, err
 	}
 	if len(lines) > 0 {
 		return 0, io.ErrUnexpectedEOF
 	}
 	return 0, io.EOF
+}
+
+func (r *anthropicEventReader) emitEvent(dst []byte, lines, data []string) (int, error) {
+	var out strings.Builder
+	if len(data) <= 1 {
+		for _, v := range lines {
+			_, _ = out.WriteString(v)
+			_ = out.WriteByte('\n')
+		}
+	} else {
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, []byte(strings.Join(data, "\n"))); err != nil {
+			return 0, errors.New("invalid multiline Anthropic SSE event")
+		}
+		wrote := false
+		for _, v := range lines {
+			if _, ok := extractAnthropicSSEDataLine(v); ok {
+				if wrote {
+					continue
+				}
+				v = "data: " + compact.String()
+				wrote = true
+			}
+			_, _ = out.WriteString(v)
+			_ = out.WriteByte('\n')
+		}
+	}
+	_ = out.WriteByte('\n')
+	if r.observe != nil && len(data) > 0 {
+		r.observe(strings.Join(data, "\n"))
+	}
+	r.pending = bytes.NewReader([]byte(out.String()))
+	r.partial.Store(false)
+	return r.pending.Read(dst)
 }
 
 type refusalObservedBody struct {

@@ -35,7 +35,7 @@ func TestModelPlazaMutationServicesInvalidateRegisteredCache(t *testing.T) {
 					Name: "plaza-cache-test", RateMultiplier: 1,
 				})
 			case "account":
-				_, err = NewAccountService(modelPlazaCreateAccountRepo{}, nil).Create(context.Background(), CreateAccountRequest{
+				_, err = NewAccountService(modelPlazaCreateAccountRepo{}, nil, nil).Create(context.Background(), CreateAccountRequest{
 					Name: "plaza-cache-test", Platform: PlatformAnthropic, Type: AccountTypeOAuth,
 				})
 			}
