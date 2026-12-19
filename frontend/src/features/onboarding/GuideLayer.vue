@@ -303,7 +303,7 @@ function skillPromptBlock(): GuideBlock | null {
 // ---------------------------------------------------------------- 当前这一屏
 
 const view = computed<GuideView | null>(() => {
-  if (!guide.active) return null
+  if (!guide.active || guide.importDialogOpen) return null
   const c = copy.value
   const step = guide.step
   const tool = guide.client ? c.clientName(guide.client) : ''
@@ -749,20 +749,19 @@ watch(
   }
 )
 
-// 点了购买入口（会在新标签页打开小铺）→ 切到「买好了吗」；点了「导入到 CC Switch」→ 切到「弹窗确认了吗」。
+// 点了购买入口（会在新标签页打开小铺）→ 切到「买好了吗」。导入步骤由客户端选择弹窗在拉起协议后推进。
 // 用户回来时卡片已经在那里等着。
 let clickedEl: HTMLElement | null = null
 function onTargetClick() {
   if (!guide.active) return
   if (guide.step === 'buy') guide.go('returned')
-  else if (guide.step === 'import' && (index.value === 0 || index.value === 1)) guide.go('imported')
 }
 watch(
-  [el, () => guide.step, index],
-  ([target, step, idx]) => {
+  [el, () => guide.step],
+  ([target, step]) => {
     clickedEl?.removeEventListener('click', onTargetClick, true)
     clickedEl = null
-    if (target && (step === 'buy' || (step === 'import' && (idx === 0 || idx === 1)))) {
+    if (target && step === 'buy') {
       clickedEl = target
       target.addEventListener('click', onTargetClick, true)
     }

@@ -103,6 +103,18 @@ func validateAPIKeyUpdateRequest(req UpdateAPIKeyRequest) error {
 	return nil
 }
 
+func (h *APIKeyHandler) userKeyDTO(key *service.APIKey, language string) *dto.APIKey {
+	out := dto.APIKeyFromService(key).Localized(language)
+	if out != nil && out.Group != nil && out.GroupID != nil && out.Group.ID == *out.GroupID {
+		caps := h.apiKeyService.CachedGroupModelCapabilities(out.Group.ID)
+		if len(caps.Families) > 0 || len(caps.Models) > 0 {
+			out.Group.ModelFamilies = caps.Families
+			out.Group.AvailableModels = dto.AvailableModels(caps.Models)
+		}
+	}
+	return out
+}
+
 // List handles listing user's API keys with pagination
 // GET /api/v1/api-keys
 func (h *APIKeyHandler) List(c *gin.Context) {
@@ -144,7 +156,7 @@ func (h *APIKeyHandler) List(c *gin.Context) {
 
 	out := make([]dto.APIKey, 0, len(keys))
 	for i := range keys {
-		out = append(out, *dto.APIKeyFromService(&keys[i]).Localized(c.GetHeader("Accept-Language")))
+		out = append(out, *h.userKeyDTO(&keys[i], c.GetHeader("Accept-Language")))
 	}
 	response.Paginated(c, out, result.Total, page, pageSize)
 }
@@ -176,7 +188,7 @@ func (h *APIKeyHandler) GetByID(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, dto.APIKeyFromService(key).Localized(c.GetHeader("Accept-Language")))
+	response.Success(c, h.userKeyDTO(key, c.GetHeader("Accept-Language")))
 }
 
 // Create handles creating a new API key
@@ -225,7 +237,7 @@ func (h *APIKeyHandler) Create(c *gin.Context) {
 		if err != nil {
 			return nil, err
 		}
-		return dto.APIKeyFromService(key).Localized(c.GetHeader("Accept-Language")), nil
+		return h.userKeyDTO(key, c.GetHeader("Accept-Language")), nil
 	})
 }
 
@@ -294,7 +306,7 @@ func (h *APIKeyHandler) Update(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, dto.APIKeyFromService(key).Localized(c.GetHeader("Accept-Language")))
+	response.Success(c, h.userKeyDTO(key, c.GetHeader("Accept-Language")))
 }
 
 // Delete handles deleting an API key

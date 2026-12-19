@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
@@ -85,8 +85,11 @@ vi.mock('@/stores/app', () => ({
   }),
 }))
 
+const guide = vi.hoisted(() => ({
+  active: false, step: 'welcome', client: null, notifyKeyCreated: vi.fn(), go: vi.fn(), importDialogOpen: false,
+}))
 vi.mock('@/features/onboarding/guideStore', () => ({
-  useGuideStore: () => ({ active: false, step: 'welcome', client: null, notifyKeyCreated: vi.fn() }),
+  useGuideStore: () => guide,
 }))
 
 vi.mock('@/stores/onboarding', () => ({
@@ -835,5 +838,115 @@ describe('user KeysView column settings', () => {
       expect(usage()).not.toContain('$')
       consoleError.mockRestore()
     })
+  })
+})
+
+describe('CC Switch import dialog', () => {
+  const gpt = { id: 16, name: 'GPT', platform: 'openai', available_models: ['gpt-6', 'gpt-6.3-astra'] }
+  const gemini = {
+    id: 78, name: 'Gemini 测试', platform: 'openai', model_families: ['gemini'],
+    available_models: ['gemini-4-hydrogen', 'gemini-helium'],
+  }
+
+  async function openDialog(groups: Array<Partial<typeof gemini>>, separateExtras = false) {
+    listKeys.mockResolvedValue({
+      items: [{
+        ...createApiKey(), group_id: groups[0]?.id,
+        ...(separateExtras ? { extra_group_ids: groups.slice(1).map(g => g.id) } : { group_ids: groups.map(g => g.id) }),
+        group: groups[0] && { id: groups[0].id, name: groups[0].name, platform: groups[0].platform },
+      }],
+      total: 1, page: 1, page_size: 20, pages: 1,
+    })
+    getAvailableGroups.mockResolvedValue(groups)
+    getPublicSettings.mockResolvedValue({ site_name: 'Stone', api_base_url: 'https://example.test/' })
+    const wrapper = await mountView()
+    await wrapper.get('[data-tour="key-import-ccs"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
+    return wrapper
+  }
+
+  beforeEach(() => {
+    localStorage.clear()
+    vi.clearAllMocks()
+    vi.spyOn(window, 'open').mockReturnValue(null)
+    getDashboardApiKeysUsage.mockResolvedValue({ stats: {} })
+    getUserGroupRates.mockResolvedValue({})
+  })
+  afterEach(() => {
+    guide.active = false
+    guide.step = 'welcome'
+    vi.restoreAllMocks()
+  })
+
+  it('switches group, model, protocol and copied client without leaking the key into the dialog', async () => {
+    const wrapper = await openDialog([gpt, gemini])
+    expect(window.open).not.toHaveBeenCalled()
+    const model = () => wrapper.get<HTMLSelectElement>('[data-test="ccs-model"]')
+    const copy = () => wrapper.get<HTMLSelectElement>('[data-test="ccs-copy-app"]')
+    expect(model().element.value).toBe('gpt-6.3-astra')
+    expect(copy().element.value).toBe('codex')
+    await wrapper.get('[data-test="ccs-group"]').setValue('78')
+    expect(model().element.value).toBe('gemini-helium')
+    expect(copy().element.value).toBe('agy')
+    await model().setValue('gemini-4-hydrogen')
+    await wrapper.get('[data-client="agy"]').trigger('click')
+    const [url, target] = vi.mocked(window.open).mock.calls[0]
+    const params = new URL(String(url)).searchParams
+    expect(target).toBe('_self')
+    expect(params.get('name')).toContain('Gemini 测试')
+    expect(params.get('apiFormat')).toBe('openai_chat')
+    expect(params.get('endpoint')).toBe('https://example.test')
+    expect(JSON.parse(atob(params.get('config')!)).gateway).toEqual({
+      defaultModel: 'gemini-4-hydrogen', models: ['gemini-4-hydrogen', 'gemini-helium'],
+    })
+    await wrapper.get('[data-test="ccs-copy"]').trigger('click')
+    expect(copyToClipboard.mock.calls[0][0]).toBe(url)
+    await copy().setValue('opencode')
+    await wrapper.get('[data-test="ccs-copy"]').trigger('click')
+    expect(new URL(copyToClipboard.mock.calls[1][0]).searchParams.get('app')).toBe('opencode')
+    expect(wrapper.get('[role="dialog"]').html()).not.toContain('sk-test-key')
+    expect(window.open).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
+  it('keeps native Gemini off secondary groups supplied as extra_group_ids', async () => {
+    const wrapper = await openDialog([gpt, { ...gemini, id: 76, platform: 'gemini' }], true)
+    await wrapper.get('[data-test="ccs-group"]').setValue('76')
+    expect(wrapper.find('[data-client="gemini"]').exists()).toBe(false)
+    await wrapper.get('[data-client="agy"]').trigger('click')
+    expect(String(vi.mocked(window.open).mock.calls[0][0])).toContain('apiFormat=openai_chat')
+    wrapper.unmount()
+  })
+
+  it('only advances onboarding after launching a client', async () => {
+    guide.active = true
+    guide.step = 'import'
+    const wrapper = await openDialog([gpt])
+    expect(guide.importDialogOpen).toBe(true)
+    expect(guide.go).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="ccs-group"]').exists()).toBe(false)
+    await wrapper.get('[data-client="codex"]').trigger('click')
+    expect(guide.go).toHaveBeenCalledWith('imported')
+    expect(guide.importDialogOpen).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('allows a manual model when a Gemini relay has no concrete IDs', async () => {
+    const wrapper = await openDialog([{ ...gemini, available_models: [] }])
+    const launch = wrapper.get('[data-client="agy"]')
+    expect(launch.attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-test="ccs-manual"]').setValue('gemini-helium')
+    await launch.trigger('click')
+    expect(String(vi.mocked(window.open).mock.calls[0][0])).toContain('model=gemini-helium')
+    wrapper.unmount()
+  })
+
+  it('offers no import for image-only keys', async () => {
+    const wrapper = await openDialog([{ ...gpt, model_families: ['openai-image'] }])
+    expect(wrapper.get('[role="dialog"]').text()).toContain('keys.ccsClientSelect.unsupported')
+    expect(wrapper.find('[data-client]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="ccs-copy"]').exists()).toBe(false)
+    wrapper.unmount()
   })
 })

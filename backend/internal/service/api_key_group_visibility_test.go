@@ -129,3 +129,24 @@ func TestGetUserGroupVisibilityEmptyAndErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestKeySummaryReadsOnlyWarmGroupCapabilities(t *testing.T) {
+	svc := &APIKeyService{}
+	calls := 0
+	cache := newGroupModelCapabilitiesCache(func(context.Context) (map[int64]GroupModelCapabilities, error) {
+		calls++
+		return map[int64]GroupModelCapabilities{78: {Models: []string{"gemini-helium"}}}, nil
+	})
+	svc.groupModelCapabilities.Store(cache)
+	require.Empty(t, svc.CachedGroupModelCapabilities(78))
+	require.Zero(t, calls)
+	_, err := cache.get(context.Background())
+	require.NoError(t, err)
+	caps := svc.CachedGroupModelCapabilities(78)
+	require.Equal(t, []string{"gemini"}, caps.Families)
+	caps.Models[0] = "changed"
+	require.Equal(t, []string{"gemini-helium"}, svc.CachedGroupModelCapabilities(78).Models)
+	cache.invalidate()
+	require.Empty(t, svc.CachedGroupModelCapabilities(78))
+	require.Equal(t, 1, calls)
+}

@@ -311,7 +311,7 @@ const sse = (id: string, kind: string, payload: unknown, done = {}) =>
     headers: { 'content-type': 'text/event-stream' }
   })
 const freshTicket = () => ({ ...ticket, expires_at: new Date(Date.now() + 120000).toISOString() })
-async function commitKey(native: () => Response) {
+async function commitKey(native: () => Response, display = fixture[0]) {
   const fetch = vi.fn(async (url, opts) => {
     if (url.pathname.endsWith('/keys')) return native()
     const req = JSON.parse(opts.body)
@@ -324,7 +324,7 @@ async function commitKey(native: () => Response) {
       ...freshTicket(),
       kind: 'create_key',
       payload: { name: req.name, group_ids: [3] },
-      display: [fixture[0]]
+      display: [display]
     })
   })
   vi.stubGlobal('fetch', fetch)
@@ -415,6 +415,20 @@ describe('Assistant R1 confirmations', () => {
     await vi.advanceTimersByTimeAsync(120001)
     expect(w.find('textarea').exists()).toBe(false)
     expect(w.text()).not.toContain(key)
+    w.unmount()
+  })
+  it('imports a newly created OpenAI key into Codex with the default model', async () => {
+    const opened = vi.spyOn(window, 'open').mockReturnValue(null)
+    const { w } = await commitKey(() => reply({ key: 'sk-local-example', key_id: 5, suffix: 'mple' }), {
+      ...fixture[0], families: ['openai-chat'], targets: { 'openai-chat': 'openai' }
+    })
+    await w.get('.acts .sec').trigger('click')
+    await vi.dynamicImportSettled()
+    const params = new URL(String(opened.mock.calls[0][0])).searchParams
+    expect(params.get('app')).toBe('codex')
+    expect(params.get('model')).toBe('gpt-6.3-astra')
+    expect(params.get('apiFormat')).toBe('openai_responses')
+    opened.mockRestore()
     w.unmount()
   })
   it('does not count a blurred window as a confirmed import', async () => {

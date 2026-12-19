@@ -55,6 +55,7 @@ export const useGuideStore = defineStore('onboardingGuide', () => {
   /** 兑换成功 / Key 创建成功这类页面事件的计数，GuideLayer 据此推进。 */
   const redeemedTick = ref(0)
   const keyCreatedTick = ref(0)
+  const importDialogOpen = ref(false)
 
   const active = computed(() => status.value === 'active')
 
@@ -154,6 +155,7 @@ export const useGuideStore = defineStore('onboardingGuide', () => {
     active,
     redeemedTick,
     keyCreatedTick,
+    importDialogOpen,
     load,
     start,
     go,

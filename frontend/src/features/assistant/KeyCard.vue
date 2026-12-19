@@ -123,7 +123,7 @@ async function launch() {
       providerName: app.cachedPublicSettings?.site_name || 'Stone',
       usageScript: CC_SWITCH_USAGE_SCRIPT,
       platform: routes.value[target.value],
-      clientType: target.value === 'gemini' ? 'gemini' : 'claude'
+      clientType: target.value === 'openai-chat' ? 'codex' : target.value === 'gemini' ? 'gemini' : 'claude'
     })
     window.open(link, '_self')
     requestedImport.value = true

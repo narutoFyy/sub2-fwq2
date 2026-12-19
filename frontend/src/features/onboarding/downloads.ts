@@ -29,8 +29,8 @@ export function parseManifest(raw: unknown): HostedManifest | null {
 
 // ---------------------------------------------------------------- CC Switch
 
-export const CC_SWITCH_FALLBACK_VERSION = 'v4.0.31'
-const CC_SWITCH_RELEASES = 'https://github.com/farion1231/cc-switch/releases'
+export const CC_SWITCH_FALLBACK_VERSION = 'v4.0.58'
+export const CC_SWITCH_RELEASES = 'https://github.com/farion1231/cc-switch/releases'
 export const CC_SWITCH_HOSTED_BASE = '/downloads/cc-switch'
 
 type CcAsset = 'win-x64' | 'win-arm64' | 'mac' | 'linux-deb'
@@ -55,7 +55,11 @@ function ccOrder(env: Env): CcAsset[] {
 }
 
 export function buildCcSwitchBlock(env: Env, manifest: HostedManifest | null, c: GuideCopy): GuideBlock {
-  const version = manifest?.version ?? CC_SWITCH_FALLBACK_VERSION
+  // Older mirrors do not understand the newer provider formats.
+  const hostedVersion = manifest?.version
+  const version = hostedVersion && /^v\d+\.\d+\.\d+$/.test(hostedVersion) &&
+    hostedVersion.localeCompare(CC_SWITCH_FALLBACK_VERSION, 'en', { numeric: true }) >= 0
+    ? hostedVersion : CC_SWITCH_FALLBACK_VERSION
   const links = ccOrder(env).map((key): GuideLink => {
     const name = `CC-Switch-${version}-${CC_ASSETS[key].suffix}`
     const hosted = manifest?.files.find((f) => f.name === name)

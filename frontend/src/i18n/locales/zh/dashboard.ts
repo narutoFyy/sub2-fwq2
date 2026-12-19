@@ -297,12 +297,30 @@ export default {
     ccSwitchNotInstalled:
       'CC-Switch 未安装或协议处理程序未注册。请先安装 CC-Switch 或手动复制 API 密钥。',
     ccsClientSelect: {
-      title: '选择客户端',
-      description: '请选择您要导入到 CC-Switch 的客户端类型：',
-      claudeCode: 'Claude Code',
-      claudeCodeDesc: '导入为 Claude Code 配置',
-      geminiCli: 'Gemini CLI',
-      geminiCliDesc: '导入为 Gemini CLI 配置'
+      title: '导入到 CC Switch',
+      group: '选择要导入的分组',
+      model: '默认模型',
+      enterModel: '输入分组支持的模型 ID',
+      description: '点击客户端，在 CC Switch 中确认导入',
+      recommended: '推荐',
+      multiple: '多模型',
+      protocol: {
+        anthropic: 'Anthropic 消息',
+        openai_chat: 'OpenAI 对话',
+        openai_responses: 'OpenAI Responses',
+        gemini_native: 'Gemini 原生协议'
+      },
+      version: '使用 Antigravity 等客户端需要 CC Switch {version} 或更高版本。',
+      download: '下载 CC Switch',
+      copyClient: '要复制链接的客户端',
+      copy: '复制导入链接',
+      secret: '没能打开？复制链接到 CC Switch。链接含密钥，请勿分享。',
+      copied: '导入链接已复制，请勿分享',
+      invalid: '请检查模型和供应商信息，CC Switch 只接受有效的配置值。',
+      unavailable: '分组不可用',
+      noGroup: '暂无可导入的分组，请检查密钥绑定或刷新列表。',
+      unsupported: '此分组没有兼容的编程客户端。纯图片分组请使用创作中心。',
+      primaryOnly: 'Gemini 原生协议仅支持主分组。要使用 Gemini CLI，请将此分组设为主分组。'
     },
     // 配额和有效期
     quotaLimit: '额度限制',

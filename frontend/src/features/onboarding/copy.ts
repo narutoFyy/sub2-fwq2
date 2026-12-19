@@ -159,7 +159,7 @@ export const guideCopyZh = {
   import: {
     title: (label: string) => `点「${label}」`,
     body: '这是你刚创建的密钥那一行的按钮。',
-    hint: '浏览器会问是否打开 CC Switch，选「打开」，再在 CC Switch 弹出的窗口里点「导入」。'
+    hint: '选择目标客户端。浏览器会问是否打开 CC Switch，选「打开」，再在 CC Switch 弹出的窗口里点「导入」。'
   },
   imported: {
     title: 'CC Switch 弹出确认窗口了吗？',
@@ -408,7 +408,7 @@ export const guideCopyEn: GuideCopy = {
   import: {
     title: (label: string) => `Click “${label}”`,
     body: 'It is the button on the row of the key you just created.',
-    hint: 'Your browser will ask to open CC Switch — choose Open, then click “Import” in the window CC Switch shows.'
+    hint: 'Choose the target client. Your browser will ask to open CC Switch — choose Open, then click “Import” in the window CC Switch shows.'
   },
   imported: {
     title: 'Did CC Switch ask you to confirm?',

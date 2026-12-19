@@ -658,6 +658,7 @@ export interface Group {
   platform: GroupPlatform
   /** Effective models and conflict families calculated by the backend. */
   routable_models?: string[]
+  available_models?: string[]
   model_families?: string[]
   rate_multiplier: number
   rpm_limit?: number // Group-level RPM cap (0 = unlimited); overrides user-level rpm_limit when set
@@ -834,6 +835,7 @@ export interface ApiKey {
   group_id: number | null
   /** 绑定的全部分组：主分组在前，其余是附加分组（顺序即优先级）。 */
   group_ids?: number[]
+  extra_group_ids?: number[]
   status: 'active' | 'inactive' | 'quota_exhausted' | 'expired'
   ip_whitelist: string[]
   ip_blacklist: string[]

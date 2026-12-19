@@ -2,9 +2,11 @@
 package dto
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -126,11 +128,33 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 	return out
 }
 
+// AvailableModels returns concrete IDs for client pickers. Keep wildcard
+// patterns and the full routing catalog in routable_models for existing users.
+func AvailableModels(models []string) []string {
+	const limit = 128
+	seen := make(map[string]bool, min(limit, len(models)))
+	var ids []string
+	for _, id := range models {
+		id = strings.TrimSpace(id)
+		if id == "" || len(id) > 256 || strings.ContainsAny(id, "*?") || strings.IndexFunc(id, unicode.IsControl) >= 0 {
+			continue
+		}
+		key := strings.ToLower(id)
+		if !seen[key] {
+			seen[key] = true
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	return ids[:min(len(ids), limit)]
+}
+
 func GroupFromServiceShallow(g *service.Group) *Group {
 	if g == nil {
 		return nil
 	}
 	out := groupFromServiceBase(g)
+	out.AvailableModels = AvailableModels(g.RoutableModels)
 	return &out
 }
 
