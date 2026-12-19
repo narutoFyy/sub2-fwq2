@@ -7,6 +7,20 @@ vi.mock('@/i18n', () => ({
   getLocale: () => 'zh-CN',
 }))
 
+// jsdom treats method overrides on a Storage instance as stored string keys.
+// Keep reads bound to the real store and override writes only for this test.
+function stubStorageWrites(name: 'localStorage' | 'sessionStorage', setItem: Storage['setItem'], removeItem?: Storage['removeItem']) {
+  const store = globalThis[name]
+  vi.stubGlobal(name, {
+    get length() { return store.length },
+    key: store.key.bind(store),
+    clear: store.clear.bind(store),
+    getItem: store.getItem.bind(store),
+    removeItem: removeItem ?? store.removeItem.bind(store),
+    setItem,
+  } satisfies Storage)
+}
+
 describe('API Client', () => {
   let apiClient: AxiosInstance
 
@@ -22,6 +36,7 @@ describe('API Client', () => {
 
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
     vi.unstubAllEnvs()
   })
 
@@ -443,11 +458,13 @@ describe('API Client', () => {
       localStorage.setItem('unrelated', 'stay')
       localStorage.setItem('auth_token', 'expired')
       if (refresh) localStorage.setItem('refresh_token', 'denied')
-      vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError') })
-      vi.spyOn(sessionStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError') })
+      const full = vi.fn(() => { throw new DOMException('full', 'QuotaExceededError') })
+      stubStorageWrites('localStorage', full)
+      stubStorageWrites('sessionStorage', full)
       vi.spyOn(await import('@/api/tokenRefresh'), 'refreshAuthTokens').mockRejectedValueOnce(new Error('denied'))
       apiClient.defaults.adapter = vi.fn(config => Promise.reject({ config, response: { status: 401 } }))
       await expect(apiClient.get('/auth/me')).rejects.toMatchObject({ status: 401 })
+      expect(full).toHaveBeenCalledWith('auth_expired', '1')
       expect(localStorage.getItem('auth_token')).toBeNull()
       expect(localStorage.getItem('refresh_token')).toBeNull()
       expect(localStorage.getItem('unrelated')).toBe('stay')
@@ -458,11 +475,15 @@ describe('API Client', () => {
       let current = true
       session.bindSessionGuard(() => current, () => { current = false })
       session.publishSession('old', { id: 7 })
-      vi.spyOn(localStorage, 'removeItem').mockImplementation(() => { throw new Error('denied') })
-      vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('denied') })
+      const removeItem = vi.fn(() => { throw new Error('denied') })
+      const setItem = vi.fn(() => { throw new Error('denied') })
+      stubStorageWrites('localStorage', setItem, removeItem)
       const adapter = vi.fn(config => Promise.reject({ config, response: { status: 401 } }))
       apiClient.defaults.adapter = adapter
       await expect(apiClient.get('/auth/me')).rejects.toThrow('denied')
+      expect(removeItem).toHaveBeenCalledWith('auth_token')
+      expect(setItem).toHaveBeenCalledWith('auth_token', '')
+      expect(localStorage.getItem('auth_token')).toBe('old')
       await expect(apiClient.post('/redeem')).rejects.toMatchObject({ code: 'AUTH_SESSION_CHANGED' })
       expect(adapter).toHaveBeenCalledTimes(1)
       expect(sessionStorage.getItem('auth_expired')).toBeNull()
