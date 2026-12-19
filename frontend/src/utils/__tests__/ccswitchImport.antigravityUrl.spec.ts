@@ -6,9 +6,11 @@ describe('Antigravity CC Switch endpoint', () => {
     ['https://api.example.com', 'https://api.example.com/antigravity'],
     ['https://api.example.com/', 'https://api.example.com/antigravity'],
     ['https://api.example.com///', 'https://api.example.com/antigravity'],
+    ['https://api.example.com/antigravity/', 'https://api.example.com/antigravity'],
+    ['https://api.example.com/sub2api/antigravity/v1beta/', 'https://api.example.com/sub2api/antigravity'],
     ['https://api.example.com/sub2api/', 'https://api.example.com/sub2api/antigravity']
-  ])('joins the platform path onto %s for both clients', (baseUrl, endpoint) => {
-    for (const clientType of ['claude', 'gemini'] as const) {
+  ])('joins the platform path onto %s for all three clients', (baseUrl, endpoint) => {
+    for (const clientType of ['claude', 'gemini', 'agy'] as const) {
       const url = new URL(buildCcSwitchImportDeeplink({
         baseUrl, clientType, platform: 'antigravity', providerName: 'Sub2API',
         apiKey: 'sk-test', usageScript: 'return true'

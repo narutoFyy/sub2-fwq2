@@ -23,10 +23,10 @@ const macUnknown: Env = { os: 'mac', arch: 'unknown' }
 const linux: Env = { os: 'linux', arch: 'x64' }
 
 const hosted: HostedManifest = {
-  version: 'v4.0.40',
+  version: 'v4.0.60',
   files: [
-    { name: 'CC-Switch-v4.0.40-Windows.msi', size: 21_000_000, sha256: 'a' },
-    { name: 'CC-Switch-v4.0.40-macOS.dmg', size: 42_000_000, sha256: 'b' }
+    { name: 'CC-Switch-v4.0.60-Windows.msi', size: 21_000_000, sha256: 'a' },
+    { name: 'CC-Switch-v4.0.60-macOS.dmg', size: 42_000_000, sha256: 'b' }
   ]
 }
 
@@ -57,9 +57,14 @@ describe('CC Switch block', () => {
     expect(block.alternates?.[0]?.label).toBe(c.download.ccsAsset['win-arm64'])
   })
 
+  it('ignores stale mirrors for universal imports', () => {
+    const stale = { version: 'v4.0.32', files: [{ ...hosted.files[0], name: 'CC-Switch-v4.0.32-Windows.msi' }] }
+    expect(download(buildCcSwitchBlock(win, stale, c)).primary?.href).toContain('/download/v4.0.58/CC-Switch-v4.0.58-Windows.msi')
+  })
+
   it('prefers the self-hosted file for the manifest version and keeps GitHub as backup', () => {
     const block = download(buildCcSwitchBlock(win, hosted, c))
-    expect(block.primary?.href).toBe('/downloads/cc-switch/CC-Switch-v4.0.40-Windows.msi')
+    expect(block.primary?.href).toBe('/downloads/cc-switch/CC-Switch-v4.0.60-Windows.msi')
     expect(block.primary?.meta).toBe('21 MB')
     expect(block.note).toBeUndefined()
     expect(block.backup?.href).toContain('github.com/farion1231/cc-switch/releases')
@@ -67,8 +72,8 @@ describe('CC Switch block', () => {
 
   it('uses GitHub for platforms the manifest does not host', () => {
     const block = download(buildCcSwitchBlock(winArm, hosted, c))
-    expect(block.primary?.href).toBe('https://github.com/farion1231/cc-switch/releases/download/v4.0.40/CC-Switch-v4.0.40-Windows-arm64.msi')
-    expect(block.alternates?.[0]?.href).toBe('/downloads/cc-switch/CC-Switch-v4.0.40-Windows.msi')
+    expect(block.primary?.href).toBe('https://github.com/farion1231/cc-switch/releases/download/v4.0.60/CC-Switch-v4.0.60-Windows-arm64.msi')
+    expect(block.alternates?.[0]?.href).toBe('/downloads/cc-switch/CC-Switch-v4.0.60-Windows.msi')
   })
 
   it('adds the Gatekeeper hint on macOS', () => {

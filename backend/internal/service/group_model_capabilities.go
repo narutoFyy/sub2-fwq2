@@ -127,6 +127,25 @@ func (s *APIKeyService) SetGroupModelCapabilitiesLoader(loader GroupModelCapabil
 	activeGroupModelCapabilitiesCache.Store(cache)
 }
 
+// CachedGroupModelCapabilities is a read-only lookup for user key summaries.
+// A cold or expired catalog must never trigger a model scan on the keys page.
+func (s *APIKeyService) CachedGroupModelCapabilities(id int64) GroupModelCapabilities {
+	cache := s.groupModelCapabilities.Load()
+	if cache == nil {
+		return GroupModelCapabilities{}
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.snapshot == nil || !time.Now().Before(cache.snapshot.expiresAt) {
+		return GroupModelCapabilities{}
+	}
+	cap := cache.snapshot.groups[id]
+	return GroupModelCapabilities{
+		Models:   append([]string(nil), cap.Models...),
+		Families: append([]string(nil), cap.Families...),
+	}
+}
+
 // InvalidateGroupModelCapabilitiesCache clears the process-local model catalog
 // after group, account, channel, or pricing mutations.
 func InvalidateGroupModelCapabilitiesCache() {

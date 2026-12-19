@@ -15,6 +15,10 @@ async function fetchJson(url: string, timeoutMs = 4000): Promise<unknown | null>
   }
 }
 
+export async function loadCcSwitchManifest() {
+  return parseManifest(await fetchJson(`${CC_SWITCH_HOSTED_BASE}/manifest.json`))
+}
+
 /**
  * 下载页需要的两份动态信息，只在进入下载步骤时加载一次：
  * - 自托管 manifest（没部署时 404 / 返回 HTML，视为未自托管，回退 GitHub）；
@@ -30,10 +34,10 @@ export function useDownloadResources() {
     if (started) return
     started = true
     const [hosted, listing] = await Promise.all([
-      fetchJson(`${CC_SWITCH_HOSTED_BASE}/manifest.json`),
+      loadCcSwitchManifest(),
       fetchJson(NODE_LISTING_URL)
     ])
-    manifest.value = parseManifest(hosted)
+    manifest.value = hosted
     nodeVersion.value = latestNodeVersion(listing) ?? NODE_FALLBACK_VERSION
     ready.value = true
   }

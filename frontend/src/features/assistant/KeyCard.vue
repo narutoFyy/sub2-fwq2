@@ -71,7 +71,7 @@ const targets = computed(() =>
 const target = ref('')
 const root = computed(() => {
   try {
-    const url = new URL(app.cachedPublicSettings?.api_base_url || window.location.origin)
+    const url = new URL(app.cachedPublicSettings?.api_base_url?.trim() || window.location.origin)
     if (
       (url.protocol !== 'https:' && url.origin !== location.origin) ||
       url.username ||
@@ -123,7 +123,7 @@ async function launch() {
       providerName: app.cachedPublicSettings?.site_name || 'Stone',
       usageScript: CC_SWITCH_USAGE_SCRIPT,
       platform: routes.value[target.value],
-      clientType: target.value === 'gemini' ? 'gemini' : 'claude'
+      clientType: target.value === 'openai-chat' ? 'codex' : target.value === 'gemini' ? 'gemini' : 'claude'
     })
     window.open(link, '_self')
     requestedImport.value = true
