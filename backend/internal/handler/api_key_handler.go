@@ -105,12 +105,25 @@ func validateAPIKeyUpdateRequest(req UpdateAPIKeyRequest) error {
 
 func (h *APIKeyHandler) userKeyDTO(key *service.APIKey, language string) *dto.APIKey {
 	out := dto.APIKeyFromService(key).Localized(language)
-	if out != nil && out.Group != nil && out.GroupID != nil && out.Group.ID == *out.GroupID {
-		caps := h.apiKeyService.CachedGroupModelCapabilities(out.Group.ID)
-		if len(caps.Families) > 0 || len(caps.Models) > 0 {
-			out.Group.ModelFamilies = caps.Families
-			out.Group.AvailableModels = dto.AvailableModels(caps.Models)
-		}
+	if out == nil || out.Group == nil {
+		return out
+	}
+	// The cache is global. A key binding alone cannot establish current access.
+	// List rows omit User, and subscription access requires a separate check.
+	// In those cases the UI obtains the catalog from /groups/available.
+	g := out.Group
+	if out.GroupID == nil || g.ID != *out.GroupID || g.Status != service.StatusActive ||
+		g.IsExclusive || key.Group.IsSubscriptionType() || key.User == nil ||
+		key.User.ID != key.UserID || !key.User.CanBindGroup(g.ID, g.IsExclusive) {
+		g.AvailableModels = nil
+		g.ModelFamilies = nil
+		g.RoutableModels = nil
+		return out
+	}
+	caps := h.apiKeyService.CachedGroupModelCapabilities(g.ID)
+	if len(caps.Families) > 0 || len(caps.Models) > 0 {
+		g.ModelFamilies = caps.Families
+		g.AvailableModels = dto.AvailableModels(caps.Models)
 	}
 	return out
 }

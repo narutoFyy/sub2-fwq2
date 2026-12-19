@@ -320,7 +320,8 @@ export default {
       unavailable: '分组不可用',
       noGroup: '暂无可导入的分组，请检查密钥绑定或刷新列表。',
       unsupported: '此分组没有兼容的编程客户端。纯图片分组请使用创作中心。',
-      primaryOnly: 'Gemini 原生协议仅支持主分组。要使用 Gemini CLI，请将此分组设为主分组。'
+      primaryOnly: '作为附加分组时，此分组仅支持 Claude Code。要使用 Antigravity 或 Gemini CLI，请将其设为主分组。',
+      geminiPrimaryOnly: 'Gemini 原生协议仅支持主分组。要使用 Gemini CLI，请将此分组设为主分组。'
     },
     // 配额和有效期
     quotaLimit: '额度限制',

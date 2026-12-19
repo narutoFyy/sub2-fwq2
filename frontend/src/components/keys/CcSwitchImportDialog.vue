@@ -13,11 +13,17 @@ import { detectArch, detectOS } from '@/features/onboarding/platform'
 import type { ApiKey, Group, PublicSettings } from '@/types'
 import {
   buildCcSwitchImportDeeplink, CC_SWITCH_USAGE_SCRIPT,
-  getCcSwitchModels, getCompatibleCcSwitchClients, getDefaultCcSwitchModel, isCcSwitchChatModel,
+  getCcSwitchModels, getCompatibleCcSwitchClients, getDefaultCcSwitchModel, isCcSwitchChatModel, isConcreteCcSwitchModel,
   type CcSwitchClient, type CcSwitchClientType
 } from '@/utils/ccswitchImport'
 
-const props = defineProps<{ row: ApiKey; groups: Group[]; loading: boolean; settings: PublicSettings | null }>()
+const props = defineProps<{
+  row: ApiKey
+  groups: Group[]
+  loading: boolean
+  groupsLoadFailed: boolean
+  settings: PublicSettings | null
+}>()
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 const app = useAppStore()
@@ -27,17 +33,26 @@ const primary = props.row.group_id ?? props.row.group?.id ?? props.row.group_ids
 const ids = [...new Set([
   primary, ...(props.row.group_ids ?? []), ...(props.row.extra_group_ids ?? [])
 ].filter((id): id is number => id != null))]
-const selectedId = ref(primary ?? ids[0])
-const groups = computed(() => ids.map(id =>
-  props.groups.find(item => item.id === id) ?? (props.row.group?.id === id ? props.row.group : undefined)
-))
+const selectedId = ref<number | undefined>(primary ?? ids[0])
+// A successful /groups/available response is authoritative, even when empty.
+const groups = computed(() => ids.map(id => {
+  const item = props.groupsLoadFailed && id === props.row.group?.id
+    ? props.row.group
+    : props.groups.find(candidate => candidate.id === id)
+  return item?.status == null || item.status === 'active' ? item : undefined
+}))
+watch(groups, items => {
+  if (!items.some(item => item && item.id === selectedId.value)) {
+    selectedId.value = items.find(item => item != null)?.id
+  }
+}, { immediate: true })
 const group = computed(() => groups.value.find(item => item?.id === selectedId.value))
 const isPrimary = computed(() => selectedId.value === primary)
 const clients = computed(() => group.value ? getCompatibleCcSwitchClients(group.value, isPrimary.value) : [])
 const models = computed(() => group.value ? getCcSwitchModels(group.value).filter(isCcSwitchChatModel) : [])
 const model = ref('')
 const copyApp = ref<CcSwitchClientType>()
-const canImport = computed(() => !!model.value && !/[*?\p{Cc}]/u.test(model.value))
+const canImport = computed(() => isConcreteCcSwitchModel(model.value) && isCcSwitchChatModel(model.value))
 const download = ref(CC_SWITCH_RELEASES + '/latest')
 
 watch(group, value => {
@@ -45,15 +60,20 @@ watch(group, value => {
   copyApp.value = clients.value[0]?.app
 }, { immediate: true })
 
+let disposed = false
 onMounted(async () => {
   guide.importDialogOpen = true
   const os = detectOS()
   if (os === 'unknown' || os === 'mobile') return
   const [arch, manifest] = await Promise.all([detectArch(os).catch(() => 'unknown' as const), loadCcSwitchManifest()])
+  if (disposed) return
   const block = buildCcSwitchBlock({ os, arch }, manifest, guideCopyEn)
   if (block.type === 'download' && block.primary) download.value = block.primary.href
 })
-onUnmounted(() => { guide.importDialogOpen = false })
+onUnmounted(() => {
+  disposed = true
+  guide.importDialogOpen = false
+})
 
 function importClient(client: CcSwitchClient, copy = false) {
   if (!group.value || !canImport.value) return
@@ -62,7 +82,7 @@ function importClient(client: CcSwitchClient, copy = false) {
   let link: string
   try {
     link = buildCcSwitchImportDeeplink({
-      baseUrl: props.settings?.api_base_url || window.location.origin,
+      baseUrl: props.settings?.api_base_url?.trim() || window.location.origin,
       providerName: ids.length > 1 ? site + ' · ' + group.value.name : site,
       apiKey: props.row.key,
       group: group.value,
@@ -122,7 +142,7 @@ function copyLink() {
               :placeholder="t('keys.ccsClientSelect.enterModel')" autocomplete="off" />
           </label>
           <p v-if="!isPrimary && ['gemini', 'antigravity'].includes(group.platform)" class="text-xs text-gray-500 dark:text-gray-400">
-            {{ t('keys.ccsClientSelect.primaryOnly') }}
+            {{ group.platform === 'antigravity' ? t('keys.ccsClientSelect.primaryOnly') : t('keys.ccsClientSelect.geminiPrimaryOnly') }}
           </p>
           <div>
             <p class="mb-1.5 block text-[13px] font-medium">{{ t('keys.ccsClientSelect.description') }}</p>

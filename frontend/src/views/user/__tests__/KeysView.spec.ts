@@ -4,6 +4,9 @@ import { nextTick } from 'vue'
 
 import type { ApiKey } from '@/types'
 import { keysAPI } from '@/api'
+import * as downloads from '@/features/onboarding/downloads'
+import * as platform from '@/features/onboarding/platform'
+import * as resources from '@/features/onboarding/useDownloadResources'
 import KeysView from '../KeysView.vue'
 
 const {
@@ -848,12 +851,12 @@ describe('CC Switch import dialog', () => {
     available_models: ['gemini-4-hydrogen', 'gemini-helium'],
   }
 
-  async function openDialog(groups: Array<Partial<typeof gemini>>, separateExtras = false) {
+  async function openDialog(groups: Array<Partial<typeof gemini> & { status?: string }>, separateExtras = false) {
     listKeys.mockResolvedValue({
       items: [{
         ...createApiKey(), group_id: groups[0]?.id,
         ...(separateExtras ? { extra_group_ids: groups.slice(1).map(g => g.id) } : { group_ids: groups.map(g => g.id) }),
-        group: groups[0] && { id: groups[0].id, name: groups[0].name, platform: groups[0].platform },
+        group: groups[0],
       }],
       total: 1, page: 1, page_size: 20, pages: 1,
     })
@@ -919,6 +922,76 @@ describe('CC Switch import dialog', () => {
     wrapper.unmount()
   })
 
+  it('selects the first authorized extra group when an active-looking primary disappears during loading', async () => {
+    let resolveGroups!: (groups: unknown[]) => void
+    getAvailableGroups.mockReturnValueOnce(new Promise(resolve => { resolveGroups = resolve }))
+    const secondary = { ...gemini, id: 76, platform: 'gemini' }
+    const wrapper = await openDialog([{ ...gpt, status: 'active' }, secondary, gemini])
+    expect(wrapper.find('[data-client]').exists()).toBe(false)
+    resolveGroups([gemini, secondary])
+    await flushPromises()
+    const select = wrapper.get<HTMLSelectElement>('[data-test="ccs-group"]')
+    expect(select.element.value).toBe('76')
+    expect(select.element.options[0].disabled).toBe(true)
+    expect(wrapper.get('[role="dialog"]').text()).not.toContain('keys.ccsClientSelect.noGroup')
+    expect(wrapper.find('[data-client="gemini"]').exists()).toBe(false)
+    await wrapper.get('[data-client="agy"]').trigger('click')
+    const params = new URL(String(vi.mocked(window.open).mock.calls[0][0])).searchParams
+    expect(params.get('apiFormat')).toBe('openai_chat')
+    expect(params.get('model')).toBe('gemini-helium')
+    wrapper.unmount()
+  })
+
+  it('treats an empty authorized response as authoritative even with a cached active group', async () => {
+    getAvailableGroups.mockResolvedValueOnce([])
+    const wrapper = await openDialog([{ ...gpt, status: 'active' }])
+    expect(wrapper.get('[role="dialog"]').text()).toContain('keys.ccsClientSelect.noGroup')
+    expect(wrapper.find('[data-client]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each(['active', 'disabled', 'inactive'])('checks the %s row status on a failed group request', async status => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    getAvailableGroups.mockRejectedValueOnce(new Error('unavailable'))
+    const wrapper = await openDialog([{ ...gpt, status }])
+    expect(wrapper.find('[data-client="codex"]').exists()).toBe(status === 'active')
+    expect(wrapper.find('[data-test="ccs-copy"]').exists()).toBe(status === 'active')
+    wrapper.unmount()
+  })
+
+  it('falls back to the current origin for a whitespace-only base URL', async () => {
+    getPublicSettings.mockResolvedValueOnce({ api_base_url: '   ' })
+    const wrapper = await openDialog([gpt])
+    await wrapper.get('[data-client="agy"]').trigger('click')
+    const params = new URL(String(vi.mocked(window.open).mock.calls[0][0])).searchParams
+    expect(params.get('homepage')).toBe(window.location.origin)
+    expect(params.get('endpoint')).toBe(window.location.origin)
+    wrapper.unmount()
+  })
+
+  it('explains the legacy Antigravity restriction on secondary groups', async () => {
+    const wrapper = await openDialog([gpt, { ...gemini, platform: 'antigravity' }])
+    await wrapper.get('[data-test="ccs-group"]').setValue('78')
+    expect(wrapper.get('[role="dialog"]').text()).toContain('keys.ccsClientSelect.primaryOnly')
+    expect(wrapper.findAll('[data-client]').map(el => el.attributes('data-client'))).toEqual(['claude'])
+    wrapper.unmount()
+  })
+
+  it('discards a late download manifest after unmounting', async () => {
+    let finish!: (value: null) => void
+    vi.spyOn(platform, 'detectOS').mockReturnValue('mac')
+    vi.spyOn(platform, 'detectArch').mockResolvedValue('arm64')
+    vi.spyOn(resources, 'loadCcSwitchManifest').mockReturnValue(new Promise(resolve => { finish = resolve }))
+    const build = vi.spyOn(downloads, 'buildCcSwitchBlock')
+    const wrapper = await openDialog([gpt])
+    expect(resources.loadCcSwitchManifest).toHaveBeenCalledOnce()
+    wrapper.unmount()
+    finish(null)
+    await flushPromises()
+    expect(build).not.toHaveBeenCalled()
+    expect(guide.importDialogOpen).toBe(false)
+  })
+
   it('only advances onboarding after launching a client', async () => {
     guide.active = true
     guide.step = 'import'
@@ -936,6 +1009,10 @@ describe('CC Switch import dialog', () => {
     const wrapper = await openDialog([{ ...gemini, available_models: [] }])
     const launch = wrapper.get('[data-client="agy"]')
     expect(launch.attributes('disabled')).toBeDefined()
+    for (const value of ['gemini-*', 'gemini-?', '界'.repeat(86), 'gpt-image-1']) {
+      await wrapper.get('[data-test="ccs-manual"]').setValue(value)
+      expect(launch.attributes('disabled')).toBeDefined()
+    }
     await wrapper.get('[data-test="ccs-manual"]').setValue('gemini-helium')
     await launch.trigger('click')
     expect(String(vi.mocked(window.open).mock.calls[0][0])).toContain('model=gemini-helium')

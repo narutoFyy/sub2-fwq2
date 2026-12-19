@@ -5,6 +5,7 @@ import {
   GROK_CC_SWITCH_MODEL,
   OPENAI_CC_SWITCH_CODEX_MODEL,
   buildCcSwitchImportDeeplink,
+  getCcSwitchModels,
   getCompatibleCcSwitchClients,
   getDefaultCcSwitchModel,
   type CcSwitchGroup,
@@ -261,16 +262,64 @@ describe('CC Switch v4.0.58 direct imports', () => {
     expect(toml).not.toContain(OPENAI_CC_SWITCH_CODEX_MODEL)
   })
 
-  it('orders the selected model first and retains every concrete ID in agy', () => {
-    const group = { platform: 'openai', available_models: ['gpt-image-1', 'gpt-6.3-astra', 'gpt-6', 'gpt-*', ''] }
+  it('orders the selected model first and only includes chat models in agy', () => {
+    const group = { platform: 'openai', available_models: [
+      'gpt-image-1', 'sora-2', 'veo-3', 'embedding-small', 'tts-1', 'whisper-1', 'gpt-6.3-astra', 'gpt-6', 'gpt-*', ''
+    ] }
     expect(getDefaultCcSwitchModel(group)).toBe('gpt-6.3-astra')
     const params = link(group, 'agy', 'gpt-6')
     expect(JSON.parse(decode(params.get('config'))).gateway).toEqual({
-      defaultModel: 'gpt-6', models: ['gpt-6', 'gpt-image-1', 'gpt-6.3-astra']
+      defaultModel: 'gpt-6', models: ['gpt-6', 'gpt-6.3-astra']
     })
     expect(getCompatibleCcSwitchClients(group)[0].app).toBe('codex')
     expect(getCompatibleCcSwitchClients(group).some(c => c.app === 'claude')).toBe(false)
     expect(link({ ...group, allow_messages_dispatch: true }, 'claude').get('app')).toBe('claude')
+  })
+
+  it('filters image models in standalone agy links and rejects an explicit image default', () => {
+    const input = {
+      ...base, platform: 'gemini', clientType: 'agy' as const,
+      availableModels: ['gemini-4-image', 'gemini-helium', 'imagen-3']
+    }
+    const params = new URL(buildCcSwitchImportDeeplink(input)).searchParams
+    expect(JSON.parse(decode(params.get('config'))).gateway).toEqual({
+      defaultModel: 'gemini-helium', models: ['gemini-helium']
+    })
+    expect(() => buildCcSwitchImportDeeplink({ ...input, model: 'gemini-4-image' })).toThrow('Invalid CC Switch model')
+  })
+
+  it.each(['gpt-*', 'model?', 'gpt-\n6', 'x'.repeat(257), '界'.repeat(86)])('rejects invalid direct model IDs (%#)', model => {
+    for (const clientType of ['agy', 'codex', 'opencode'] as const) {
+      expect(() => buildCcSwitchImportDeeplink({
+        ...base, platform: 'openai', clientType, model
+      })).toThrow('Invalid CC Switch model')
+    }
+  })
+
+  it('limits a legacy catalog and the final agy table including an extra selected model', () => {
+    const limit = '界'.repeat(85) + 'x'
+    const legacy = {
+      platform: 'openai',
+      routable_models: ['gpt-*', 'gpt-?', 'x'.repeat(257), limit + 'y', limit, 'gpt-6', ' GPT-6 ',
+        ...Array.from({ length: 140 }, (_, i) => 'custom-' + i)]
+    }
+    const ids = getCcSwitchModels(legacy)
+    expect(ids).toHaveLength(128)
+    expect(ids.slice(0, 3)).toEqual([limit, 'gpt-6', 'custom-0'])
+    const params = link(legacy, 'agy', 'custom-139')
+    const gateway = JSON.parse(decode(params.get('config'))).gateway
+    expect(gateway.defaultModel).toBe('custom-139')
+    expect(gateway.models).toEqual(['custom-139', ...ids.slice(0, 127)])
+    expect(link(legacy, 'codex', limit).get('model')).toBe(limit)
+  })
+
+  it('removes a Gemini version suffix from both Codex endpoint and embedded TOML', () => {
+    const params = new URL(buildCcSwitchImportDeeplink({
+      ...base, platform: 'openai', clientType: 'codex', baseUrl: '  https://relay.test/path/v1beta/  '
+    })).searchParams
+    expect(params.get('homepage')).toBe('https://relay.test/path/v1beta/')
+    expect(params.get('endpoint')).toBe('https://relay.test/path')
+    expect(JSON.parse(decode(params.get('config'))).config).toContain('base_url = "https://relay.test/path"')
   })
 
   it('never falls back to GPT for Gemini-only groups without a catalog', () => {

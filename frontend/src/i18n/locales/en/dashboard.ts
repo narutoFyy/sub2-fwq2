@@ -315,7 +315,8 @@ export default {
       unavailable: 'Group unavailable',
       noGroup: 'No group available. Check the key binding or refresh the list.',
       unsupported: 'No compatible coding client for this group. For image-only groups, use the creation center.',
-      primaryOnly: 'The native Gemini API requires the primary group. Make this group primary to use Gemini CLI.'
+      primaryOnly: 'This secondary group supports Claude Code only. Make it the primary group to use Antigravity or Gemini CLI.',
+      geminiPrimaryOnly: 'The native Gemini API requires the primary group. Make this group primary to use Gemini CLI.'
     },
     // Quota and expiration
     quotaLimit: 'Quota Limit',

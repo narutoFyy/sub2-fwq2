@@ -1150,6 +1150,7 @@
       :row="pendingCcsRow"
       :groups="groups"
       :loading="loadingGroups || loadingPublicSettings"
+      :groups-load-failed="groupsLoadFailed"
       :settings="publicSettings"
       @close="pendingCcsRow = null"
     />
@@ -1437,6 +1438,7 @@ const showResetQuotaDialog = ref(false)
 const showResetRateLimitDialog = ref(false)
 const showUseKeyModal = ref(false)
 const loadingGroups = ref(true)
+const groupsLoadFailed = ref(false)
 const loadingPublicSettings = ref(true)
 const showColumnDropdown = ref(false)
 const pendingCcsRow = ref<ApiKey | null>(null)
@@ -1764,7 +1766,9 @@ const loadUsageStats = async (keyIds: number[], signal: AbortSignal) => {
 const loadGroups = async () => {
   try {
     groups.value = await userGroupsAPI.getAvailable()
+    groupsLoadFailed.value = false
   } catch (error) {
+    groupsLoadFailed.value = true
     console.error('Failed to load groups:', error)
   } finally {
     loadingGroups.value = false

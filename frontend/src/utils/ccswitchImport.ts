@@ -62,8 +62,24 @@ const clientNames: Record<CcSwitchClientType, string> = {
   opencode: 'OpenCode', openclaw: 'OpenClaw', hermes: 'Hermes', grokbuild: 'Grok Build'
 }
 
+// Same limits as dto.AvailableModels, including legacy routable_models and manual input.
+const modelEncoder = new TextEncoder()
+const maxModels = 128
+
+export function isConcreteCcSwitchModel(id: string): boolean {
+  return !!id && !/[*?\p{Cc}]/u.test(id) && modelEncoder.encode(id).length <= 256
+}
+
 function concreteModels(values: string[]): string[] {
-  return [...new Set(values.map(id => id.trim()).filter(id => id && !/[*?\p{Cc}]/u.test(id)))]
+  const ids = new Map<string, string>()
+  for (const value of values) {
+    const id = value.trim()
+    if (!isConcreteCcSwitchModel(id)) continue
+    const key = id.toLowerCase()
+    if (!ids.has(key)) ids.set(key, id)
+    if (ids.size === maxModels) break
+  }
+  return [...ids.values()]
 }
 
 export function getCcSwitchModels(group: CcSwitchGroup): string[] {
@@ -161,8 +177,8 @@ export function getCompatibleCcSwitchClients(group: CcSwitchGroup, primary = tru
 function endpointFor(baseUrl: string, platform: GroupPlatform, app: CcSwitchClientType, format: CcSwitchApiFormat): string {
   const base = baseUrl.trim().replace(/\/+$/, '')
   const root = base.replace(/\/v1(beta)?$/, '')
-  if (platform === 'antigravity') return root + '/antigravity'
-  if (app === 'codex') return base
+  if (platform === 'antigravity') return root.replace(/\/antigravity$/, '') + '/antigravity'
+  if (app === 'codex') return base.replace(/\/v1beta$/, '')
   if (app === 'agy' || app === 'gemini' || app === 'claude') return root
   if (format === 'gemini_native') return root + '/v1beta'
   if (format === 'anthropic' && app !== 'opencode') return root
@@ -202,19 +218,20 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
     [input.providerName, input.apiKey, endpoint, model].some(value => value && /\$\{|\{env:|\{file:/.test(value))) {
     throw new Error('CC Switch requires literal provider settings')
   }
-  if ((model && /\p{Cc}/u.test(model)) || (app === 'codex' && !model)) {
+  if ((model && !isConcreteCcSwitchModel(model)) || (app === 'codex' && !model) ||
+    (app === 'agy' && model && !isCcSwitchChatModel(model))) {
     throw new Error('Invalid CC Switch model')
   }
   const entries: [string, string][] = [
     ['resource', 'provider'], ['app', app], ['apiFormat', apiFormat],
-    ['name', input.providerName], ['homepage', input.baseUrl], ['endpoint', endpoint],
+    ['name', input.providerName], ['homepage', input.baseUrl.trim()], ['endpoint', endpoint],
     ['apiKey', input.apiKey], ['configFormat', 'json'], ['usageEnabled', 'true'],
     ['usageScript', utf8Base64(input.usageScript)], ['usageAutoInterval', '30']
   ]
   if (model) entries.push(['model', model])
   if (app === 'agy' && model) {
     const all = input.group ? getCcSwitchModels(input.group) : concreteModels(input.availableModels ?? [])
-    const models = [model, ...all.filter(id => id !== model)]
+    const models = concreteModels([model, ...all.filter(isCcSwitchChatModel)])
     // Leave option defaults (including Gemini 4 effort variants) to CC Switch.
     entries.push(['config', utf8Base64(JSON.stringify({ gateway: { models, defaultModel: model } }))])
   }
